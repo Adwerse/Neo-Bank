@@ -229,14 +229,17 @@ func main() {
 	http.HandleFunc("/register", registerHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
 	http.HandleFunc("/verify-email", verifyEmailHandler(pool))
 	http.HandleFunc("/resend-verification", resendVerificationHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
+	// COOKIE_SECURE=false only for plain-http local development; anywhere
+	// else the refresh cookie must never travel unencrypted.
+	cookies := refreshCookie{secure: os.Getenv("COOKIE_SECURE") != "false"}
 	http.HandleFunc("/login", loginHandler(pool, rdb, jwtKey, loginLimiter{
 		rdb:         rdb,
 		maxPerEmail: int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_EMAIL", defaultLoginMaxFailuresPerEmail)),
 		maxPerIP:    int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_IP", defaultLoginMaxFailuresPerIP)),
 		window:      envDuration("LOGIN_FAILURE_WINDOW", defaultLoginFailureWindow),
-	}))
-	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtKey))
-	http.HandleFunc("/logout", logoutHandler(rdb))
+	}, cookies))
+	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtKey, cookies))
+	http.HandleFunc("/logout", logoutHandler(rdb, cookies))
 	http.HandleFunc("/forgot-password", forgotPasswordHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
 	http.HandleFunc("/reset-password", resetPasswordHandler(pool, rdb))
 	// Method-qualified (unlike the bare paths above): GET and PATCH are

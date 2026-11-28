@@ -25,10 +25,10 @@ there's nothing locale-specific in the UI.
    that money moves for real; for this demo step you can settle for
    narration + code).
 4. **Two separate browser profiles (or one regular + one incognito)** —
-   not two tabs in the same profile. The refresh token lives in
-   `localStorage`, which is shared across all tabs of the same origin:
+   not two tabs in the same profile. The refresh token lives in an
+   HttpOnly cookie, which is shared across all tabs of the same origin:
    logging in as Bob in a second tab of the same profile will silently
-   overwrite Alice's token. Two profiles are the only way to keep Alice
+   overwrite Alice's cookie. Two profiles are the only way to keep Alice
    and Bob logged in at the same time and show both updating without F5.
 5. Open ahead of time and leave as background tabs: http://localhost:8025
    (Mailpit), http://localhost:16686 (Jaeger). Keep a terminal with
@@ -62,7 +62,8 @@ curl -s -X POST http://localhost:8080/auth/verify-email -H "Content-Type: applic
   -d '{"email":"alice@example.com","code":"<code from the email>"}'
 curl -s -X POST http://localhost:8080/auth/login -H "Content-Type: application/json" \
   -d '{"email":"alice@example.com","password":"correct horse battery staple"}'
-# {"access_token":"...", "refresh_token":"..."} — save the access_token
+# {"access_token":"..."} — the refresh token is only in the Set-Cookie
+# header (HttpOnly cookie neobank_refresh). Save the access_token
 # into a variable (ALICE_TOKEN / BOB_TOKEN); all the fallback curl commands
 # below use it: export ALICE_TOKEN="<access_token value>"
 ```
@@ -264,7 +265,7 @@ will show it `Up (healthy)` within ~30–40 seconds.
   makes the same `succeeded → credited` point without real Stripe.
 - **Step 3/6 "didn't update without F5"** — almost always two tabs in
   the same browser profile (see "Setup", item 4): the most recent login
-  overwrites the previous user's refresh token in `localStorage`. Log
+  overwrites the previous user's refresh cookie. Log
   the "dropped" user back in, in their own profile.
 - **Step 6 doesn't resolve within 30 seconds** — check `docker compose
   logs transfers-svc | grep reconcil`; the worker ticks once every

@@ -4,7 +4,7 @@ import type { paths } from './schema'
 
 const BASE_URL = '/api'
 
-type TokenPair = paths['/auth/refresh']['post']['responses']['200']['content']['application/json']
+type AccessTokenResponse = paths['/auth/refresh']['post']['responses']['200']['content']['application/json']
 
 export interface RequestOptions {
   // Set by endpoints that either run before a session exists (register,
@@ -25,8 +25,20 @@ export async function request<T>(
     return parseBody<T>(res)
   }
 
-  if (res.status === 401 && !options.skipAuthRetry && tokenStore.getRefreshToken()) {
-    await getOrStartRefresh()
+  // Only a request that was sent with an access token can have failed because
+  // that token expired. Without one there is no session to refresh.
+  if (res.status === 401 && !options.skipAuthRetry && tokenStore.getAccessToken()) {
+    try {
+      await refreshAccessToken()
+    } catch (err) {
+      // An authoritative rejection from the refresh endpoint (invalid,
+      // expired, or already-used token; suspended account) means the session
+      // is over. A network failure to reach it is handled the same way: this
+      // path only runs off a 401 from an authenticated request, so the
+      // session is presumed over either way.
+      redirectToLogin()
+      throw err
+    }
     const retryRes = await rawFetch(path, init)
     if (retryRes.ok) {
       return parseBody<T>(retryRes)
@@ -86,71 +98,50 @@ async function toApiError(res: Response): Promise<ApiError> {
 // promise across all of them is what makes that not happen.
 let refreshPromise: Promise<string> | null = null
 
-function getOrStartRefresh(): Promise<string> {
+function refreshAccessToken(): Promise<string> {
   if (!refreshPromise) {
-    refreshPromise = performRefresh().finally(() => {
-      refreshPromise = null
-    })
+    refreshPromise = redeemRefreshCookie()
+      .then((res) => {
+        tokenStore.setAccessToken(res.access_token)
+        return res.access_token
+      })
+      .catch((err: unknown) => {
+        tokenStore.clearTokens()
+        throw err
+      })
+      .finally(() => {
+        refreshPromise = null
+      })
   }
   return refreshPromise
 }
 
-async function performRefresh(): Promise<string> {
-  const refreshToken = tokenStore.getRefreshToken()
-  if (!refreshToken) {
-    tokenStore.clearTokens()
-    redirectToLogin()
-    throw new ApiError(401, null, 'no refresh token available')
-  }
-
-  try {
-    const pair = await redeemRefreshToken(refreshToken)
-    tokenStore.setTokenPair(pair)
-    return pair.access_token
-  } catch (err) {
-    // An authoritative rejection from the refresh endpoint itself (invalid,
-    // expired, or already-used token; suspended account) is the one case
-    // that genuinely means the session is over. A network failure to even
-    // reach this endpoint is deliberately handled the same way here — this
-    // path only ever runs reactively off a 401 from an already-authenticated
-    // request, so by this point the session is presumed over either way.
-    tokenStore.clearTokens()
-    redirectToLogin()
-    throw err
-  }
-}
-
-async function redeemRefreshToken(refreshToken: string): Promise<TokenPair> {
-  const res = await fetch(`${BASE_URL}/auth/refresh`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  })
+// The refresh token itself never reaches this code: it is an HttpOnly cookie
+// the browser attaches to this same-origin request on its own, and the
+// rotated replacement comes back the same way.
+async function redeemRefreshCookie(): Promise<AccessTokenResponse> {
+  const res = await fetch(`${BASE_URL}/auth/refresh`, { method: 'POST', credentials: 'same-origin' })
   if (!res.ok) {
     throw await toApiError(res)
   }
-  return parseBody<TokenPair>(res)
+  return parseBody<AccessTokenResponse>(res)
 }
 
 // Called once at app startup to silently re-establish a session from the
-// stored refresh token — the access token itself is memory-only and never
-// survives a reload. Goes through the same single-flight getOrStartRefresh
-// as the reactive 401 path (not redeemRefreshToken directly): React
-// StrictMode double-invokes mount effects in dev, which would otherwise
-// fire two concurrent bootstrap calls racing to redeem the same
-// single-use refresh token — one would always lose, and depending on
-// timing could clear the tokens the other just set. Sharing the mutex
-// means only one redeem ever happens no matter how many callers ask.
+// refresh cookie — the access token itself is memory-only and never
+// survives a reload. Goes through the same single-flight refreshAccessToken
+// as the reactive 401 path: React StrictMode double-invokes mount effects
+// in dev, which would otherwise fire two concurrent bootstrap calls racing
+// to redeem the same single-use refresh token — one would always lose, and
+// depending on timing could clear the token the other just set.
 //
-// A plain "never logged in" visitor short-circuits before any of that:
-// with no stored refresh token, this returns false without touching
-// getOrStartRefresh, so performRefresh's own redirect-on-failure path
-// never fires for that case — only for a refresh token that existed but
-// was genuinely rejected.
+// JavaScript cannot tell whether the HttpOnly cookie exists, so a visitor
+// who never logged in also makes this one request and gets a 401. That is
+// the expected answer here, which is why this path never redirects to
+// /login: it may be running on /register or /login itself.
 export async function bootstrapSession(): Promise<boolean> {
-  if (!tokenStore.getRefreshToken()) return false
   try {
-    await getOrStartRefresh()
+    await refreshAccessToken()
     return true
   } catch {
     return false

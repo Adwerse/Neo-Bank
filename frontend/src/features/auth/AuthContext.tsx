@@ -21,7 +21,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false
     // The access token is memory-only and never survives a reload — this is
-    // what re-establishes a session from the stored refresh token on boot.
+    // what re-establishes a session from the refresh cookie on boot.
     bootstrapSession().then((authenticated) => {
       if (!cancelled) setStatus(authenticated ? 'authenticated' : 'unauthenticated')
     })
@@ -31,17 +31,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   async function login(email: string, password: string) {
-    const pair = await apiLogin({ email, password })
-    tokenStore.setTokenPair(pair)
+    // The refresh token arrives as an HttpOnly cookie on this same response;
+    // only the access token is in the body, and only it is kept (in memory).
+    const { access_token } = await apiLogin({ email, password })
+    tokenStore.setAccessToken(access_token)
     setStatus('authenticated')
   }
 
   async function logout() {
-    const refreshToken = tokenStore.getRefreshToken()
     try {
-      if (refreshToken) {
-        await apiLogout({ refresh_token: refreshToken })
-      }
+      // The server revokes the token from the refresh cookie and clears it.
+      await apiLogout()
     } finally {
       // Logout must succeed locally even if the network call fails — the
       // user asked to end their session, and a flaky request shouldn't be

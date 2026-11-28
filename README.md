@@ -421,7 +421,7 @@ These are choices, not unfinished work. The reasoning for each is in [spec.md â†
 - **The bank code is fictional.** IBANs pass the ISO 7064 check but use `ZZZZ`, so generated details never point at a real institution.
 - **No recipient name on confirmation.** Registration collects no name, and a name lookup would turn IBAN resolve into an enumeration oracle.
 - **No KYC.** Email verification proves mailbox ownership, not identity.
-- **The refresh token is kept in `localStorage`.** An httpOnly cookie is the correct fix and needs a change to the token contract. The access token stays in memory.
+- **Refresh is protected by `SameSite=Strict`, not a CSRF token.** The refresh token lives in an HttpOnly cookie no script can read, and the access token stays in memory. Browsers that ignore `SameSite` would need an explicit CSRF token on `/auth/refresh` and `/auth/logout`.
 - **Email is at-least-once.** An idempotency barrier makes duplicates rare; it cannot make them impossible.
 - **Fraud checks fail closed.** While fraud-svc is down, transfers wait in `pending` instead of skipping the check.
 - **A hot account tops out at 31.5 transfers/s.** That is the price of the row lock that prevents overdrafts.

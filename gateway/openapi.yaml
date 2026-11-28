@@ -120,7 +120,10 @@ paths:
   /auth/login:
     post:
       operationId: login
-      summary: Exchange credentials for an access/refresh token pair.
+      summary: >
+        Exchange credentials for an access token. The refresh token is set
+        as the HttpOnly cookie neobank_refresh (SameSite=Strict) and never
+        appears in a response body.
       security: []
       requestBody:
         required: true
@@ -130,11 +133,11 @@ paths:
               $ref: '#/components/schemas/LoginRequest'
       responses:
         '200':
-          description: Authenticated.
+          description: Authenticated; Set-Cookie carries the refresh token.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TokenPair'
+                $ref: '#/components/schemas/AccessToken'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -177,29 +180,23 @@ paths:
     post:
       operationId: refreshToken
       summary: >
-        Exchange a refresh token for a new access/refresh pair. Refresh
-        tokens are single-use — rotated on every call, the old one is
-        invalidated the instant this succeeds.
+        Redeem the refresh token from the neobank_refresh cookie for a new
+        access token. No request body. Refresh tokens are single-use: a
+        rotated one comes back in Set-Cookie, and the old one is invalid
+        the instant this succeeds.
       security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RefreshRequest'
       responses:
         '200':
-          description: New token pair issued.
+          description: New access token issued; Set-Cookie carries the rotated refresh token.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TokenPair'
-        '400':
-          $ref: '#/components/responses/BadRequest'
+                $ref: '#/components/schemas/AccessToken'
         '401':
           description: >
-            Refresh token is invalid, expired, already used, or the
-            account is no longer active.
+            No refresh cookie, or its token is invalid, expired, already
+            used, or the account is no longer active. The cookie is
+            cleared.
           content:
             application/json:
               schema:
@@ -210,26 +207,20 @@ paths:
   /auth/logout:
     post:
       operationId: logout
-      summary: Invalidate a refresh token. Requires a valid access token.
+      summary: >
+        Revoke the refresh token in the neobank_refresh cookie and clear the
+        cookie. No request body. Requires a valid access token.
       security:
         - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RefreshRequest'
       responses:
         '200':
           description: >
-            Logged out. Returned even if the refresh token was already
+            Logged out. Returned even if the refresh cookie was already
             invalid or missing — logout is deliberately lenient.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/StatusResponse'
-        '400':
-          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -855,26 +846,16 @@ components:
         password:
           type: string
 
-    TokenPair:
+    AccessToken:
       type: object
-      required: [access_token, refresh_token]
+      required: [access_token]
       properties:
         access_token:
           type: string
-          description: JWT, 15 minute TTL.
-        refresh_token:
-          type: string
           description: >
-            Opaque, single-use, 7 day TTL. Rotated on every /auth/refresh
-            call — the previous value stops working the instant a new one
-            is issued.
-
-    RefreshRequest:
-      type: object
-      required: [refresh_token]
-      properties:
-        refresh_token:
-          type: string
+            EdDSA-signed JWT, 15 minute TTL. Its refresh token (opaque,
+            single-use, 7 day TTL) is only ever in the HttpOnly
+            neobank_refresh cookie.
 
     ResetPasswordRequest:
       type: object

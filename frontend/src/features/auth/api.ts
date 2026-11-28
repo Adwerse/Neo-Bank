@@ -15,7 +15,6 @@ type ResendVerificationResponse =
 type LoginBody = paths['/auth/login']['post']['requestBody']['content']['application/json']
 type LoginResponse = paths['/auth/login']['post']['responses']['200']['content']['application/json']
 
-type LogoutBody = paths['/auth/logout']['post']['requestBody']['content']['application/json']
 type LogoutResponse = paths['/auth/logout']['post']['responses']['200']['content']['application/json']
 
 type ForgotPasswordBody = paths['/auth/forgot-password']['post']['requestBody']['content']['application/json']
@@ -68,8 +67,8 @@ export function login(body: LoginBody): Promise<LoginResponse> {
   )
 }
 
-export function logout(body: LogoutBody): Promise<LogoutResponse> {
-  return request<LogoutResponse>('/auth/logout', { method: 'POST', body: JSON.stringify(body) })
+export function logout(): Promise<LogoutResponse> {
+  return request<LogoutResponse>('/auth/logout', { method: 'POST' })
 }
 
 export function forgotPassword(body: ForgotPasswordBody): Promise<ForgotPasswordResponse> {

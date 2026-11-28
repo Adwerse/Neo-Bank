@@ -36,17 +36,16 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
-type refreshRequest struct {
-	RefreshToken string `json:"refresh_token"`
+// tokenPair is what issueTokenPair mints. Only the access token goes in
+// the response body; the refresh token goes in an HttpOnly cookie (see
+// refresh_cookie.go) so that no script on the page can ever read it.
+type tokenPair struct {
+	AccessToken  string
+	RefreshToken string
 }
 
-type logoutRequest struct {
-	RefreshToken string `json:"refresh_token"`
-}
-
-type tokenPairResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
+type accessTokenResponse struct {
+	AccessToken string `json:"access_token"`
 }
 
 type authUser struct {
@@ -85,7 +84,7 @@ func init() {
 	dummyPasswordHash = hash
 }
 
-func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey, limiter loginLimiter) http.HandlerFunc {
+func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey, limiter loginLimiter, cookies refreshCookie) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -141,23 +140,26 @@ func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateK
 			return
 		}
 
+		cookies.set(w, pair.RefreshToken)
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(pair)
+		json.NewEncoder(w).Encode(accessTokenResponse{AccessToken: pair.AccessToken})
 	}
 }
 
-func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey) http.HandlerFunc {
+// refreshHandler redeems the refresh token from the HttpOnly cookie, not
+// from the request body: the frontend never sees the token at all.
+func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey, cookies refreshCookie) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
-		var req refreshRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
+		token := refreshTokenFrom(r)
+		if token == "" {
+			writeJSONError(w, http.StatusUnauthorized, "invalid_refresh_token")
 			return
 		}
 
 		ctx := r.Context()
-		user, outcome, err := consumeRefreshToken(ctx, rdb, pool, req.RefreshToken)
+		user, outcome, err := consumeRefreshToken(ctx, rdb, pool, token)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
@@ -165,9 +167,11 @@ func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.Privat
 
 		switch outcome {
 		case refreshInvalidToken:
+			cookies.clear(w)
 			writeJSONError(w, http.StatusUnauthorized, "invalid_refresh_token")
 			return
 		case refreshAccountNotActive:
+			cookies.clear(w)
 			writeJSONError(w, http.StatusUnauthorized, "account_not_active")
 			return
 		}
@@ -178,34 +182,32 @@ func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.Privat
 			return
 		}
 
+		cookies.set(w, pair.RefreshToken)
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(pair)
+		json.NewEncoder(w).Encode(accessTokenResponse{AccessToken: pair.AccessToken})
 	}
 }
 
-func logoutHandler(rdb *redis.Client) http.HandlerFunc {
+func logoutHandler(rdb *redis.Client, cookies refreshCookie) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
-		var req logoutRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
-			return
-		}
-
 		ctx := r.Context()
-		userID, err := rdb.GetDel(ctx, refreshKeyPrefix+req.RefreshToken).Result()
-		if err != nil && !errors.Is(err, redis.Nil) {
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
-			return
-		}
-		if err == nil {
-			if err := rdb.SRem(ctx, userRefreshKeyPrefix+userID, req.RefreshToken).Err(); err != nil {
+		if token := refreshTokenFrom(r); token != "" {
+			userID, err := rdb.GetDel(ctx, refreshKeyPrefix+token).Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
 				writeJSONError(w, http.StatusInternalServerError, "internal_error")
 				return
 			}
+			if err == nil {
+				if err := rdb.SRem(ctx, userRefreshKeyPrefix+userID, token).Err(); err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "internal_error")
+					return
+				}
+			}
 		}
 
+		cookies.clear(w)
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]string{"status": "logged_out"})
 	}
@@ -301,15 +303,15 @@ func findUserByID(ctx context.Context, pool *pgxpool.Pool, id string) (authUser,
 // issueTokenPair mints a fresh access+refresh pair for user and stores the
 // refresh token in Redis; it's the single place both login and refresh use
 // so the two never drift apart.
-func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtKey ed25519.PrivateKey, user authUser) (tokenPairResponse, error) {
+func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtKey ed25519.PrivateKey, user authUser) (tokenPair, error) {
 	accessToken, err := authn.Sign(jwtKey, user.ID, user.Email, accessTokenTTL)
 	if err != nil {
-		return tokenPairResponse{}, err
+		return tokenPair{}, err
 	}
 
 	refreshToken, err := generateRefreshToken()
 	if err != nil {
-		return tokenPairResponse{}, err
+		return tokenPair{}, err
 	}
 
 	userSetKey := userRefreshKeyPrefix + user.ID
@@ -319,10 +321,10 @@ func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtKey ed25519.Priva
 		pipe.Expire(ctx, userSetKey, refreshTokenTTL)
 		return nil
 	}); err != nil {
-		return tokenPairResponse{}, err
+		return tokenPair{}, err
 	}
 
-	return tokenPairResponse{AccessToken: accessToken, RefreshToken: refreshToken}, nil
+	return tokenPair{AccessToken: accessToken, RefreshToken: refreshToken}, nil
 }
 
 func generateRefreshToken() (string, error) {

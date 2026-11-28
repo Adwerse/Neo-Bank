@@ -12,6 +12,11 @@ It is the only holder of the Ed25519 private key (`JWT_PRIVATE_KEY`) that
 signs access tokens; everything else verifies them with the public key and
 cannot mint one (see `pkg/authn`).
 
+The refresh token never appears in a response body. `/login` and `/refresh`
+set it as the HttpOnly, `SameSite=Strict` cookie `neobank_refresh`;
+`/refresh` and `/logout` read it from there, and `/logout` clears it. It is
+`Secure` unless `COOKIE_SECURE=false` (plain-http local development only).
+
 Failed logins are counted in Redis per email and per client IP
 (`LOGIN_MAX_FAILURES_PER_EMAIL`, default 10, and `LOGIN_MAX_FAILURES_PER_IP`,
 default 50, per `LOGIN_FAILURE_WINDOW`, default 15m); at the limit `/login`

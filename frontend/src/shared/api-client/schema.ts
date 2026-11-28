@@ -67,7 +67,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange credentials for an access/refresh token pair. */
+        /** Exchange credentials for an access token. The refresh token is set as the HttpOnly cookie neobank_refresh (SameSite=Strict) and never appears in a response body. */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -84,7 +84,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange a refresh token for a new access/refresh pair. Refresh tokens are single-use — rotated on every call, the old one is invalidated the instant this succeeds. */
+        /** Redeem the refresh token from the neobank_refresh cookie for a new access token. No request body. Refresh tokens are single-use: a rotated one comes back in Set-Cookie, and the old one is invalid the instant this succeeds. */
         post: operations["refreshToken"];
         delete?: never;
         options?: never;
@@ -101,7 +101,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Invalidate a refresh token. Requires a valid access token. */
+        /** Revoke the refresh token in the neobank_refresh cookie and clear the cookie. No request body. Requires a valid access token. */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -327,14 +327,9 @@ export interface components {
             email: string;
             password: string;
         };
-        TokenPair: {
-            /** @description JWT, 15 minute TTL. */
+        AccessToken: {
+            /** @description EdDSA-signed JWT, 15 minute TTL. Its refresh token (opaque, single-use, 7 day TTL) is only ever in the HttpOnly neobank_refresh cookie. */
             access_token: string;
-            /** @description Opaque, single-use, 7 day TTL. Rotated on every /auth/refresh call — the previous value stops working the instant a new one is issued. */
-            refresh_token: string;
-        };
-        RefreshRequest: {
-            refresh_token: string;
         };
         ResetPasswordRequest: {
             /** Format: email */
@@ -662,13 +657,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Authenticated. */
+            /** @description Authenticated; Set-Cookie carries the refresh token. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TokenPair"];
+                    "application/json": components["schemas"]["AccessToken"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -720,23 +715,18 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RefreshRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description New token pair issued. */
+            /** @description New access token issued; Set-Cookie carries the rotated refresh token. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TokenPair"];
+                    "application/json": components["schemas"]["AccessToken"];
                 };
             };
-            400: components["responses"]["BadRequest"];
-            /** @description Refresh token is invalid, expired, already used, or the account is no longer active. */
+            /** @description No refresh cookie, or its token is invalid, expired, already used, or the account is no longer active. The cookie is cleared. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -755,13 +745,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RefreshRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Logged out. Returned even if the refresh token was already invalid or missing — logout is deliberately lenient. */
+            /** @description Logged out. Returned even if the refresh cookie was already invalid or missing — logout is deliberately lenient. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -770,7 +756,6 @@ export interface operations {
                     "application/json": components["schemas"]["StatusResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             500: components["responses"]["InternalError"];
         };

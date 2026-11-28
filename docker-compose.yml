@@ -68,6 +68,11 @@ services:
       LOGIN_MAX_FAILURES_PER_EMAIL: "10"
       LOGIN_MAX_FAILURES_PER_IP: "50"
       LOGIN_FAILURE_WINDOW: "15m"
+      # The refresh-token cookie is Secure by default. Local development runs
+      # over plain http://localhost, where some browsers drop Secure cookies,
+      # so it is relaxed here only. Anything served over HTTPS must leave
+      # this unset.
+      COOKIE_SECURE: "false"
       MINIO_ENDPOINT: minio:9000
       # Presigned URLs are signed against this endpoint instead — a client
       # outside the compose network (a browser, or `docker compose exec`-free
