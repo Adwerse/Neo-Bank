@@ -123,7 +123,10 @@ function VerifyEmailForm({ email }: { email: string }) {
   return (
     <Card>
       <h1>Verify email</h1>
-      <p className={styles.hint}>We sent a 6-digit code to {email}</p>
+      <p className={styles.hint}>
+        We sent a 6-digit code to {email}. If this address already has an account, we emailed you about that
+        instead — sign in or reset your password.
+      </p>
       <form className={styles.form} onSubmit={handleSubmit(onSubmit)} noValidate>
         <div className={styles.field}>
           <label className={styles.label} htmlFor="code">

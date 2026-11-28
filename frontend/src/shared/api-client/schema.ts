@@ -13,7 +13,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Register a new user; sends an email verification code. */
+        /**
+         * Register a new user; sends an email verification code.
+         * @description The response does not reveal whether the email is already registered. A new or still-pending address is sent a verification code; an address that already has an account gets the same 201 and an email telling the owner so, instead of a code.
+         */
         post: operations["registerUser"];
         delete?: never;
         options?: never;
@@ -571,7 +574,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Registration accepted, pending email verification. */
+            /** @description Registration accepted — also returned for an email that already has an account (see description). */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -581,15 +584,6 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description Email already registered to an active or suspended user. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
         };
@@ -616,7 +610,7 @@ export interface operations {
                     "application/json": components["schemas"]["StatusResponse"];
                 };
             };
-            /** @description Invalid body, unknown user, no active code, expired code, too many failed attempts, or wrong code — all reported the same way to keep this response uniform. */
+            /** @description Invalid body, no active code, expired code, too many failed attempts, or wrong code. An unknown email is reported exactly like "no active code" (no_active_verification_code), so this endpoint does not reveal which emails are registered. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -641,7 +635,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A new code was sent. */
+            /** @description Accepted. A new code is emailed only if the address is awaiting verification; unknown and already-verified addresses get the same response and no email. */
             200: {
                 headers: {
                     [name: string]: unknown;

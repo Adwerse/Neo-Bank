@@ -97,12 +97,17 @@ func registerHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom s
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
+		// An address that already has an account gets the same 201 as a
+		// new one; the difference goes to the mailbox, not the response.
+		// A 409 here told anyone which emails are customers of the bank,
+		// which made login's careful uniform answers pointless. Both
+		// branches send exactly one email, so they also take about as long
+		// and fail the same way when SMTP is down.
+		send := func() error { return sendVerificationEmail(smtpAddr, smtpFrom, req.Email, code) }
 		if conflict {
-			writeJSONError(w, http.StatusConflict, "email_already_registered")
-			return
+			send = func() error { return sendAccountExistsEmail(smtpAddr, smtpFrom, req.Email) }
 		}
-
-		if err := sendVerificationEmail(smtpAddr, smtpFrom, req.Email, code); err != nil {
+		if err := send(); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "verification_email_send_failed")
 			return
 		}
@@ -207,6 +212,18 @@ func generateCode() (string, error) {
 func hashCode(code string) string {
 	sum := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(sum[:])
+}
+
+// sendAccountExistsEmail answers a registration attempt for an address
+// that already has an account. It tells the owner, and only the owner,
+// what happened.
+func sendAccountExistsEmail(addr, from, to string) error {
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: You already have a Neo-Bank account\r\n\r\n"+
+		"Someone just tried to register a new Neo-Bank account with this email address.\r\n"+
+		"You already have one, so nothing was created. Sign in as usual, or use\r\n"+
+		"\"Forgot password\" if you no longer know your password.\r\n\r\n"+
+		"If this wasn't you, you can ignore this email.\r\n", from, to)
+	return smtp.SendMail(addr, nil, from, []string{to}, []byte(msg))
 }
 
 func sendVerificationEmail(addr, from, to, code string) error {

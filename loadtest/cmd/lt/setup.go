@@ -215,15 +215,31 @@ func refreshTokens(ctx context.Context, client *http.Client, gateway, path strin
 // Nothing about "the user is verified" implies "the account exists yet", so
 // setup polls instead of assuming.
 func provisionUser(ctx context.Context, client *http.Client, gateway, mailpit, email string) (FixtureUser, error) {
-	status, _, err := postJSON(ctx, client, gateway+"/auth/register", "", map[string]string{
-		"email": email, "password": loadTestPassword,
-	})
-	if err != nil {
-		return FixtureUser{}, fmt.Errorf("register: %w", err)
+	login := func() (int, []byte, error) {
+		return postJSON(ctx, client, gateway+"/auth/login", "", map[string]string{
+			"email": email, "password": loadTestPassword,
+		})
 	}
-	switch status {
-	case http.StatusCreated:
-		// A fresh registration: the code is in Mailpit, verify it.
+
+	// Log in first. A user that is already active from an earlier setup
+	// run is what makes `lt setup` cheap to re-run between profiles: the
+	// users and their accounts persist, only the tokens are reissued.
+	// /register cannot be asked instead — it answers 201 for an existing
+	// address too, so that it does not reveal who has an account.
+	lstatus, lbody, err := login()
+	if err != nil {
+		return FixtureUser{}, fmt.Errorf("login: %w", err)
+	}
+	if lstatus != http.StatusOK {
+		status, _, err := postJSON(ctx, client, gateway+"/auth/register", "", map[string]string{
+			"email": email, "password": loadTestPassword,
+		})
+		if err != nil {
+			return FixtureUser{}, fmt.Errorf("register: %w", err)
+		}
+		if status != http.StatusCreated {
+			return FixtureUser{}, fmt.Errorf("register: unexpected status %d", status)
+		}
 		code, err := waitForVerificationCode(ctx, client, mailpit, email)
 		if err != nil {
 			return FixtureUser{}, err
@@ -237,19 +253,9 @@ func provisionUser(ctx context.Context, client *http.Client, gateway, mailpit, e
 		if vstatus != http.StatusOK {
 			return FixtureUser{}, fmt.Errorf("verify-email: status %d: %s", vstatus, vbody)
 		}
-	case http.StatusConflict:
-		// Already active from an earlier setup run. This is what makes
-		// `lt setup` cheap to re-run between profiles: the users and their
-		// accounts persist, only the tokens are reissued below.
-	default:
-		return FixtureUser{}, fmt.Errorf("register: unexpected status %d", status)
-	}
-
-	lstatus, lbody, err := postJSON(ctx, client, gateway+"/auth/login", "", map[string]string{
-		"email": email, "password": loadTestPassword,
-	})
-	if err != nil {
-		return FixtureUser{}, fmt.Errorf("login: %w", err)
+		if lstatus, lbody, err = login(); err != nil {
+			return FixtureUser{}, fmt.Errorf("login: %w", err)
+		}
 	}
 	if lstatus != http.StatusOK {
 		return FixtureUser{}, fmt.Errorf("login: status %d: %s", lstatus, lbody)

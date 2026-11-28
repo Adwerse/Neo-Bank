@@ -76,11 +76,13 @@ func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtp
 		// Only ever send mail when the account actually exists, but always
 		// return the same response either way — and never let a send
 		// failure surface as a different status, or "exists but SMTP
-		// flaked" becomes distinguishable from "doesn't exist".
+		// flaked" becomes distinguishable from "doesn't exist". The send
+		// runs in the background: done inline, the SMTP round trip made
+		// responses for registered addresses measurably slower.
 		if issued {
-			if err := sendPasswordResetEmail(smtpAddr, smtpFrom, req.Email, code); err != nil {
-				log.Printf("auth-svc: failed to send password reset email to %s: %v", req.Email, err)
-			}
+			sendInBackground("password reset email", func() error {
+				return sendPasswordResetEmail(smtpAddr, smtpFrom, req.Email, code)
+			})
 		}
 
 		writeForgotPasswordAccepted(w)
@@ -154,12 +156,11 @@ func resetPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client) http.HandlerFun
 
 		switch outcome {
 		case verifyUserNotFound, verifyNoActiveCode:
-			// Merged on purpose: unlike /verify-email (only ever reached
-			// right after /register, which already reveals registration
-			// status via its own 409), this endpoint is reachable cold with
-			// a guessed code for any email. Distinguishing "no such user"
-			// from "no code was ever requested" would reopen the exact
-			// enumeration hole /forgot-password's uniform response closes.
+			// Merged on purpose, as on /verify-email: this endpoint is
+			// reachable cold with a guessed code for any email, and
+			// distinguishing "no such user" from "no code was ever
+			// requested" would reopen the enumeration hole
+			// /forgot-password's uniform response closes.
 			writeJSONError(w, http.StatusBadRequest, "invalid_reset_code")
 			return
 		case verifyCodeExpired:

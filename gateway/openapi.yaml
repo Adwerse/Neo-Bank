@@ -30,6 +30,11 @@ paths:
     post:
       operationId: registerUser
       summary: Register a new user; sends an email verification code.
+      description: >
+        The response does not reveal whether the email is already
+        registered. A new or still-pending address is sent a verification
+        code; an address that already has an account gets the same 201 and
+        an email telling the owner so, instead of a code.
       security: []
       requestBody:
         required: true
@@ -39,19 +44,15 @@ paths:
               $ref: '#/components/schemas/RegisterRequest'
       responses:
         '201':
-          description: Registration accepted, pending email verification.
+          description: >
+            Registration accepted — also returned for an email that already
+            has an account (see description).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/StatusResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
-        '409':
-          description: Email already registered to an active or suspended user.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -77,9 +78,10 @@ paths:
                 $ref: '#/components/schemas/StatusResponse'
         '400':
           description: >
-            Invalid body, unknown user, no active code, expired code, too
-            many failed attempts, or wrong code — all reported the same
-            way to keep this response uniform.
+            Invalid body, no active code, expired code, too many failed
+            attempts, or wrong code. An unknown email is reported exactly
+            like "no active code" (no_active_verification_code), so this
+            endpoint does not reveal which emails are registered.
           content:
             application/json:
               schema:
@@ -100,7 +102,10 @@ paths:
               $ref: '#/components/schemas/EmailRequest'
       responses:
         '200':
-          description: A new code was sent.
+          description: >
+            Accepted. A new code is emailed only if the address is awaiting
+            verification; unknown and already-verified addresses get the
+            same response and no email.
           content:
             application/json:
               schema:

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"net/mail"
 	"strings"
 )
@@ -21,4 +22,16 @@ func normalizeEmail(s string) string {
 func validEmail(s string) bool {
 	addr, err := mail.ParseAddress(s)
 	return err == nil && addr.Address == s
+}
+
+// sendInBackground sends an email without making the response wait for
+// SMTP. Endpoints that send mail only for some addresses (registered ones,
+// pending ones) use it so that response time does not reveal which
+// addresses those are. A failure is logged; the user can ask again.
+func sendInBackground(what string, send func() error) {
+	go func() {
+		if err := send(); err != nil {
+			log.Printf("auth-svc: failed to send %s: %v", what, err)
+		}
+	}()
 }

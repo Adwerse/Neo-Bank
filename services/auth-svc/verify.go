@@ -64,9 +64,10 @@ func verifyEmailHandler(pool *pgxpool.Pool) http.HandlerFunc {
 			// to do here but report success.
 			w.WriteHeader(http.StatusOK)
 			json.NewEncoder(w).Encode(map[string]string{"status": "active"})
-		case verifyUserNotFound:
-			writeJSONError(w, http.StatusBadRequest, "user_not_found")
-		case verifyNoActiveCode:
+		case verifyUserNotFound, verifyNoActiveCode:
+			// Merged: "no such user" used to be its own error, which made
+			// this endpoint an oracle for which emails are registered.
+			// Either way there is no code to redeem for this address.
 			writeJSONError(w, http.StatusBadRequest, "no_active_verification_code")
 		case verifyCodeExpired:
 			writeJSONError(w, http.StatusBadRequest, "verification_code_expired")
@@ -246,18 +247,15 @@ func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, 
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
-		switch outcome {
-		case resendUserNotFound:
-			writeJSONError(w, http.StatusBadRequest, "user_not_found")
-			return
-		case resendNotPending:
-			writeJSONError(w, http.StatusBadRequest, "email_already_verified")
-			return
-		}
-
-		if err := sendVerificationEmail(smtpAddr, smtpFrom, req.Email, code); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "verification_email_send_failed")
-			return
+		// Unknown and already-verified addresses get the same 200 as a
+		// pending one, just without an email: user_not_found and
+		// email_already_verified used to tell anyone whether an address
+		// was registered. The send runs in the background so the response
+		// time does not give the answer away instead.
+		if outcome == resendOK {
+			sendInBackground("verification email", func() error {
+				return sendVerificationEmail(smtpAddr, smtpFrom, req.Email, code)
+			})
 		}
 
 		w.WriteHeader(http.StatusOK)

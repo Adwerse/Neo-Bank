@@ -16,8 +16,6 @@ const ERROR_MESSAGES: Record<string, string> = {
   account_not_active: "This account isn't active right now",
 
   // auth-svc
-  email_already_registered: 'This email is already registered',
-  email_already_verified: 'This email is already verified',
   email_not_verified: 'Email not verified yet',
   verification_email_send_failed: 'Could not send the verification email, please try again',
   invalid_credentials: 'Incorrect email or password',
