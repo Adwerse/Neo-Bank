@@ -9,13 +9,31 @@
 x-otel-env: &otel-env
   OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
 
+# Published ports. A bare "8083:8083" binds 0.0.0.0, i.e. every interface
+# of the host — on a laptop on café Wi-Fi or a VPS that publishes the
+# service to the whole network, and on Linux Docker's iptables rules sit in
+# front of ufw, so a host firewall does not help. That used to be how every
+# service here was published, which made the gateway's JWT check optional:
+# anyone who could reach transfers-svc:8084 could set X-User-Id themselves.
+#
+# The rule now:
+#   - no host port at all for anything only other containers talk to
+#     (auth/accounts/fraud/notifications-svc, Redis, Kafka, Mailpit SMTP);
+#   - 127.0.0.1 for what host-side tooling needs: the gateway, ledger-svc
+#     (devtopup, `lt setup`, the failover test — and it requires
+#     INTERNAL_SERVICE_TOKEN anyway), transfers-svc's /healthz (failover
+#     test), Postgres via HAProxy, the Mailpit/Jaeger UIs, and MinIO
+#     (the browser uploads avatars to it through presigned URLs).
+# Exposing the gateway beyond this machine is a deliberate edit of its
+# line below, not a default.
+
 services:
   gateway:
     build:
       context: .
       dockerfile: gateway/Dockerfile
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       <<: *otel-env
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
@@ -31,8 +49,6 @@ services:
     build:
       context: .
       dockerfile: services/auth-svc/Dockerfile
-    ports:
-      - "8081:8081"
     environment:
       <<: *otel-env
       DATABASE_URL: postgres://neobank:neobank_dev_password@pg-haproxy:5432/neobank?sslmode=disable
@@ -66,9 +82,6 @@ services:
     build:
       context: .
       dockerfile: services/accounts-svc/Dockerfile
-    ports:
-      - "8082:8082"
-      - "9082:9082"
     environment:
       <<: *otel-env
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
@@ -99,7 +112,7 @@ services:
       context: .
       dockerfile: services/ledger-svc/Dockerfile
     ports:
-      - "8083:8083"
+      - "127.0.0.1:8083:8083"
     environment:
       <<: *otel-env
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
@@ -113,7 +126,7 @@ services:
       context: .
       dockerfile: services/transfers-svc/Dockerfile
     ports:
-      - "8084:8084"
+      - "127.0.0.1:8084:8084"
     environment:
       <<: *otel-env
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
@@ -160,9 +173,6 @@ services:
     build:
       context: .
       dockerfile: services/fraud-svc/Dockerfile
-    ports:
-      - "8085:8085"
-      - "9085:9085"
     environment:
       <<: *otel-env
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
@@ -176,8 +186,6 @@ services:
     build:
       context: .
       dockerfile: services/notifications-svc/Dockerfile
-    ports:
-      - "8086:8086"
     # main() drains the in-flight message on SIGTERM before exiting — see
     # services/notifications-svc/main.go and README's "notifications-svc:
     # consumer resilience" — and that drain is deliberately not
@@ -328,7 +336,9 @@ services:
   #   5434 — the current synchronous standby (inspection/tests only)
   #   7000 — stats, and the source of this container's own healthcheck
   #
-  # Host ports are unchanged from the pre-Patroni topology on purpose:
+  # Host port numbers are unchanged from the pre-Patroni topology on
+  # purpose (bound to 127.0.0.1 only — see the note at the top of this
+  # file):
   # every `psql -h localhost -p 5432`, every DATABASE_URL in the README's
   # test invocations, and cmd/seed and cmd/devtopup all keep working
   # without edits — they now just reach whoever is leader instead of a
@@ -338,10 +348,10 @@ services:
     volumes:
       - ./infra/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
     ports:
-      - "5432:5432"
-      - "5433:5433"
-      - "5434:5434"
-      - "7000:7000"
+      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:5433:5433"
+      - "127.0.0.1:5434:5434"
+      - "127.0.0.1:7000:7000"
     depends_on:
       pg-node1:
         condition: service_started
@@ -368,8 +378,6 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -378,8 +386,6 @@ services:
 
   kafka:
     image: bitnamilegacy/kafka:3.7.1
-    ports:
-      - "9092:9092"
     environment:
       KAFKA_CFG_NODE_ID: "0"
       KAFKA_CFG_PROCESS_ROLES: controller,broker
@@ -439,8 +445,7 @@ services:
   mailpit:
     image: axllent/mailpit
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "127.0.0.1:8025:8025"
 
   # S3-compatible object storage for avatar uploads. Provisioned this
   # sprint (bucket only — nothing uploads into it yet, that's next); see
@@ -459,8 +464,8 @@ services:
   minio:
     image: minio/minio:latest
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     environment:
       MINIO_ROOT_USER: neobank
       MINIO_ROOT_PASSWORD: neobank_dev_password
@@ -506,12 +511,12 @@ services:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
       # 16686 — the UI. This is the one to open.
-      - "16686:16686"
+      - "127.0.0.1:16686:16686"
       # 4317 OTLP/gRPC, 4318 OTLP/HTTP. Services use gRPC (4317); 4318 is
       # published only so a curl or a browser-side exporter can reach it
       # during debugging.
-      - "4317:4317"
-      - "4318:4318"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:14269/ | grep -q '\"status\":\"Server available\"'"]
       interval: 10s

@@ -118,6 +118,8 @@ flowchart LR
     gw -->|"balance.changed"| ws(["browser WebSocket"])
 ```
 
+Ports are container ports. Only the gateway, ledger-svc and transfers-svc are published to the host, and only on `127.0.0.1` (see the note at the top of `docker-compose.yml`); the rest are reachable from other containers only.
+
 | Service | Owns | Talks to | Port |
 | --- | --- | --- | --- |
 | [gateway](gateway/README.md) | JWT validation, routing, WebSocket registry | every service, Kafka | 8080 |
@@ -363,6 +365,8 @@ Without a running `stripe listen`, deposits still settle: after two minutes the 
 | http://localhost:16686 | Jaeger, traces |
 | `localhost:5432` / `5433` / `5434` | Postgres via HAProxy: current leader / any standby / synchronous standby |
 
+Every published port is bound to `127.0.0.1`, so none of these is reachable from another machine. Redis, Kafka and the internal services have no host port at all.
+
 [DEMO.md](DEMO.md) is a 5â€“10 minute walkthrough of the whole system, from registration to killing the Postgres leader, with a `curl` fallback for every step.
 
 ## Tests
@@ -420,7 +424,7 @@ These are choices, not unfinished work. The reasoning for each is in [spec.md â†
 - **Fraud checks fail closed.** While fraud-svc is down, transfers wait in `pending` instead of skipping the check.
 - **A hot account tops out at 31.5 transfers/s.** That is the price of the row lock that prevents overdrafts.
 - **Internal calls share one token.** Every gRPC call and accounts-svc's ops routes require `INTERNAL_SERVICE_TOKEN`, and gRPC reflection is off unless `GRPC_REFLECTION=true`. The token proves a caller was given the secret, not which service it is; per-service identity needs mTLS.
-- **Dev credentials live in `docker-compose.yml`.** Only the Stripe keys are real secrets, and they stay in the gitignored `.env`.
+- **Dev credentials live in `docker-compose.yml`.** The Postgres and MinIO passwords are public, so their ports are bound to `127.0.0.1` only. Redis and Kafka have no authentication and no host port: they are reachable from the compose network alone.
 - **etcd is a single node.** Production needs three or five.
 - **Tracing samples 100%.** Fine locally; at load-test volume Jaeger's in-memory store ran out of memory first.
 
