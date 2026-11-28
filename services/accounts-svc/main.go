@@ -16,6 +16,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
 
+	"neobank/pkg/authn"
 	"neobank/pkg/outbox"
 	"neobank/pkg/pgha"
 	"neobank/pkg/svcauth"
@@ -104,6 +105,12 @@ func main() {
 	// not take the service with it — the global provider simply stays the
 	// API's no-op and everything else behaves identically.
 	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("accounts-svc: %v", err)
+	}
+	// Public half of auth-svc's signing key: this service verifies every
+	// user request's access token itself rather than trusting X-User-Id.
+	jwtPublicKey, err := authn.PublicKeyFromEnv()
 	if err != nil {
 		log.Fatalf("accounts-svc: %v", err)
 	}
@@ -248,8 +255,12 @@ func main() {
 	// proxy strips the "/accounts" prefix before forwarding here (see
 	// gateway/proxy.go's newProxy/StripPrefix), so these routes must not
 	// repeat it themselves.
-	http.HandleFunc("GET /me", meAccountHandler(pool, ledgerClient))
-	http.HandleFunc("GET /me/balance-history", balanceHistoryHandler(pool, ledgerClient))
+	//
+	// User routes verify the access token here too (authn.RequireUser): the
+	// user id comes from a token signed by auth-svc, never from a header a
+	// caller could set.
+	http.Handle("GET /me", authn.RequireUser(jwtPublicKey, meAccountHandler(pool, ledgerClient)))
+	http.Handle("GET /me/balance-history", authn.RequireUser(jwtPublicKey, balanceHistoryHandler(pool, ledgerClient)))
 	// Ops routes: never reachable through the gateway (which proxies only
 	// /me and /me/balance-history), and gated on the internal service
 	// token so that reaching this port directly is not enough either. The

@@ -36,11 +36,10 @@ var publicPaths = map[string]struct{}{
 // tokens but never mint one.
 func jwtMiddleware(next http.Handler, publicKey ed25519.PublicKey) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Internal services (accounts-svc today) trust X-User-Id as the
-		// caller's identity without re-verifying the JWT themselves, so an
-		// external client must never be able to set it directly — strip
-		// whatever the client sent before deciding anything else, on every
-		// request, not just authenticated ones.
+		// The services re-verify the token themselves (authn.RequireUser),
+		// but a client-supplied X-User-Id is still stripped here first, on
+		// every request including public ones: the gateway never forwards
+		// an identity it did not derive from a verified token.
 		r.Header.Del("X-User-Id")
 
 		if _, ok := publicPaths[r.URL.Path]; ok {

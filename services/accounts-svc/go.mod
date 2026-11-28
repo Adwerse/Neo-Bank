@@ -18,6 +18,8 @@ require (
 	neobank/proto/gen/go v0.0.0
 )
 
+require github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
+
 require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
@@ -52,6 +54,7 @@ require (
 	golang.org/x/text v0.40.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
+	neobank/pkg/authn v0.0.0
 	neobank/pkg/svcauth v0.0.0
 )
 
@@ -66,3 +69,5 @@ replace neobank/pkg/pgha => ../../pkg/pgha
 replace neobank/pkg/tracing => ../../pkg/tracing
 
 replace neobank/pkg/svcauth => ../../pkg/svcauth
+
+replace neobank/pkg/authn => ../../pkg/authn

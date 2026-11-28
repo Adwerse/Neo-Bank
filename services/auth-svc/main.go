@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -231,10 +232,16 @@ func main() {
 	// genuinely different operations here, and mixing a method-qualified
 	// pattern into an otherwise bare-path mux is supported — accounts-svc
 	// already does the same thing on its own mux.
-	http.HandleFunc("GET /profile", getProfileHandler(pool, avatarStore))
-	http.HandleFunc("PATCH /profile", updateProfileHandler(pool, avatarStore))
-	http.HandleFunc("POST /profile/avatar/upload-url", uploadAvatarURLHandler(pool, avatarStore, avatarUploadRateLimit, avatarUploadRateWindow))
-	http.HandleFunc("POST /profile/avatar/confirm", confirmAvatarHandler(pool, avatarStore))
+	//
+	// The profile routes verify the access token themselves
+	// (authn.RequireUser) against the public half of this service's own
+	// signing key, instead of trusting the X-User-Id the gateway sets.
+	jwtPublicKey := jwtKey.Public().(ed25519.PublicKey)
+	user := func(h http.Handler) http.Handler { return authn.RequireUser(jwtPublicKey, h) }
+	http.Handle("GET /profile", user(getProfileHandler(pool, avatarStore)))
+	http.Handle("PATCH /profile", user(updateProfileHandler(pool, avatarStore)))
+	http.Handle("POST /profile/avatar/upload-url", user(uploadAvatarURLHandler(pool, avatarStore, avatarUploadRateLimit, avatarUploadRateWindow)))
+	http.Handle("POST /profile/avatar/confirm", user(confirmAvatarHandler(pool, avatarStore)))
 
 	log.Printf("auth-svc listening on :%s", port)
 	// http.DefaultServeMux named explicitly rather than passing nil:

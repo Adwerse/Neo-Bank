@@ -88,6 +88,7 @@ services:
     environment:
       <<: *otel-env
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?set JWT_PUBLIC_KEY in .env, see .env.example}
       DATABASE_URL: postgres://neobank:neobank_dev_password@pg-haproxy:5432/neobank?sslmode=disable
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC: user.events
@@ -133,6 +134,7 @@ services:
     environment:
       <<: *otel-env
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?set JWT_PUBLIC_KEY in .env, see .env.example}
       DATABASE_URL: postgres://neobank:neobank_dev_password@pg-haproxy:5432/neobank?sslmode=disable
       # Same role/password — a standby is a physical copy of the leader,
       # cluster-wide catalog data (roles included) and all, so `neobank`

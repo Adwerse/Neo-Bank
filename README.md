@@ -81,7 +81,7 @@ Liam's desktop dashboard a moment after Maya's €120.00 transfer: the toast, th
 
 ## Architecture
 
-The browser talks only to the Gateway. The Gateway validates the JWT, sets `X-User-Id`, and proxies by path prefix. Services call each other over gRPC. ledger-svc has no HTTP API and is unreachable from the Gateway.
+The browser talks only to the Gateway. The Gateway validates the JWT, sets `X-User-Id`, and proxies by path prefix. Each service verifies the token again before trusting a user id, so reaching a service without the Gateway gets you nothing. Services call each other over gRPC. ledger-svc has no HTTP API and is unreachable from the Gateway.
 
 ```mermaid
 flowchart TB
