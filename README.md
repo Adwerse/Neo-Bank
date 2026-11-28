@@ -381,6 +381,9 @@ DATABASE_URL="postgres://neobank:neobank_dev_password@localhost:5432/neobank?ssl
 # Frontend: unit tests, lint, type check and production build
 cd frontend && npm test && npm run lint && npm run build
 
+# The failover test and `lt setup` call ledger-svc directly and need the internal token
+export INTERNAL_SERVICE_TOKEN="<value from .env>"
+
 # Failover: kills a Postgres container, so it only runs when asked
 FAILOVER_TEST=1 go test ./infra/failover/... -v -count=1 -timeout 15m
 

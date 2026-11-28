@@ -62,6 +62,7 @@ func envOr(key, fallback string) string {
 func tracedReverseProxy(target *url.URL) *httputil.ReverseProxy {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = tracing.Transport(nil)
+	proxy.ErrorHandler = proxyErrorHandler
 	return proxy
 }
 

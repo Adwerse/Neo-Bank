@@ -181,5 +181,9 @@ func newHandler(jwtPublicKey ed25519.PublicKey, ws *wsServer) http.Handler {
 	// still produces a trace showing where it died. The reverse order
 	// would make every rejected request invisible, which is exactly the
 	// kind of request someone goes looking for.
-	return tracing.Handler(jwtMiddleware(mux, jwtPublicKey), "gateway")
+	//
+	// securityMiddleware sits outside the JWT check so that body limits and
+	// security headers apply to every response, a 401 included.
+	maxBody := int64(envIntOr("MAX_REQUEST_BODY_BYTES", defaultMaxRequestBodyBytes))
+	return tracing.Handler(securityMiddleware(jwtMiddleware(mux, jwtPublicKey), maxBody), "gateway")
 }

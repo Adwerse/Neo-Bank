@@ -16,6 +16,9 @@ info:
     POST /webhooks/stripe is deliberately absent: Stripe calls it, never
     the browser, so it isn't part of this client contract — see
     services/transfers-svc/webhook.go for that endpoint instead.
+
+    Every request body is capped at 1 MiB by the Gateway; a larger one is
+    refused with 413 and error code request_body_too_large.
 servers:
   - url: http://localhost:8080
     description: >

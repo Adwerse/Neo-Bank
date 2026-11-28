@@ -488,3 +488,73 @@ func TestNewHandler_InternalOnlyServicesNotProxied(t *testing.T) {
 		t.Errorf("backend saw %s %s — fraud-svc and notifications-svc have no client API to proxy", rec.method, rec.path)
 	}
 }
+
+func TestNewHandler_SecurityHeaders(t *testing.T) {
+	gw := httptest.NewServer(newTestHandler())
+	t.Cleanup(gw.Close)
+
+	resp, err := http.Get(gw.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	resp.Body.Close()
+
+	for header, want := range map[string]string{
+		"X-Content-Type-Options":  "nosniff",
+		"X-Frame-Options":         "DENY",
+		"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+		"Referrer-Policy":         "no-referrer",
+		"Cache-Control":           "no-store",
+	} {
+		if got := resp.Header.Get(header); got != want {
+			t.Errorf("%s = %q, want %q", header, got, want)
+		}
+	}
+}
+
+func TestNewHandler_RejectsOversizedBody(t *testing.T) {
+	backend, rec := newRecordingBackend(t)
+	t.Setenv("TRANSFERS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
+	t.Setenv("MAX_REQUEST_BODY_BYTES", "1024")
+
+	gw := httptest.NewServer(newTestHandler())
+	t.Cleanup(gw.Close)
+
+	oversized := strings.Repeat("x", 1025)
+	for _, tc := range []struct {
+		name string
+		body io.Reader
+	}{
+		// http.NewRequest sets Content-Length for a *strings.Reader...
+		{"declared length", strings.NewReader(oversized)},
+		// ...but not for an arbitrary reader, so this one goes chunked and
+		// is only caught while being streamed to the backend.
+		{"chunked", io.MultiReader(strings.NewReader(oversized))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			*rec = recordedRequest{}
+			req, _ := http.NewRequest(http.MethodPost, gw.URL+"/webhooks/stripe", tc.body)
+			resp, err := noRedirectClient().Do(req)
+			if err != nil {
+				t.Fatalf("POST: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusRequestEntityTooLarge {
+				t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusRequestEntityTooLarge)
+			}
+			if tc.name == "declared length" && rec.method != "" {
+				t.Error("a body declared over the limit was forwarded")
+			}
+		})
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/webhooks/stripe", strings.NewReader(strings.Repeat("x", 1024)))
+	resp, err := noRedirectClient().Do(req)
+	if err != nil {
+		t.Fatalf("POST at the limit: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("body exactly at the limit: status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+}
