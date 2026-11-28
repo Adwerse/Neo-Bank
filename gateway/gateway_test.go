@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"neobank/pkg/authn"
 )
 
 // recordedRequest captures exactly what the gateway forwarded to a
@@ -55,35 +59,77 @@ func noRedirectClient() *http.Client {
 // by hand. Kafka is never started here; that's main()'s job alone (see
 // startKafkaConsumers's doc comment), so this stays safe to call
 // repeatedly across the whole test binary.
-func newTestHandler(secret string) http.Handler {
-	return newHandler(secret, newWSServer(context.Background(), secret))
+func newTestHandler() http.Handler {
+	return newHandler(testPublicKey, newWSServer(context.Background(), testPublicKey))
 }
 
-func signedTestJWT(t *testing.T, secret, userID string) string {
+// testPublicKey/testPrivateKey stand in for auth-svc's key pair: tokens
+// are signed with the private half here and the gateway only ever sees
+// the public half, exactly as in production.
+var testPublicKey, testPrivateKey = func() (ed25519.PublicKey, ed25519.PrivateKey) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return pub, priv
+}()
+
+func signedTestJWT(t *testing.T, userID string) string {
 	t.Helper()
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, accessTokenClaims{
-		UserID: userID,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-		},
-	})
-	signed, err := token.SignedString([]byte(secret))
+	signed, err := authn.Sign(testPrivateKey, userID, "", time.Hour)
 	if err != nil {
 		t.Fatalf("sign test jwt: %v", err)
 	}
 	return signed
 }
 
+// TestNewHandler_RejectsHS256TokenWithOldDevSecret is the forgery the
+// previous setup allowed: the HS256 secret was committed to
+// docker-compose.yml, so anyone could sign a token for any user_id.
+func TestNewHandler_RejectsHS256TokenWithOldDevSecret(t *testing.T) {
+	backend, rec := newRecordingBackend(t)
+	t.Setenv("TRANSFERS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
+
+	gw := httptest.NewServer(newTestHandler())
+	t.Cleanup(gw.Close)
+
+	forged, err := jwt.NewWithClaims(jwt.SigningMethodHS256, authn.Claims{
+		UserID: "victim",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    authn.Issuer,
+			Audience:  jwt.ClaimStrings{authn.Audience},
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	}).SignedString([]byte("neobank_dev_jwt_secret_change_me"))
+	if err != nil {
+		t.Fatalf("sign forged token: %v", err)
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/transfers/", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+forged)
+	resp, err := noRedirectClient().Do(req)
+	if err != nil {
+		t.Fatalf("POST /transfers/: %v", err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusUnauthorized)
+	}
+	if rec.method != "" {
+		t.Error("a forged token reached the backend")
+	}
+}
+
 func TestNewHandler_DepositsExactPath_NoRedirectAndUnstripped(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("TRANSFERS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/deposits", strings.NewReader(`{"amount":5000}`))
-	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 	resp, err := noRedirectClient().Do(req)
 	if err != nil {
@@ -115,12 +161,11 @@ func TestNewHandler_DepositsWithID_NoRedirectAndUnstripped(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("TRANSFERS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/deposits/abc-123", nil)
-	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 	resp, err := noRedirectClient().Do(req)
 	if err != nil {
@@ -140,7 +185,7 @@ func TestNewHandler_DepositsRequiresJWT(t *testing.T) {
 	backend, _ := newRecordingBackend(t)
 	t.Setenv("TRANSFERS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	gw := httptest.NewServer(newTestHandler("test-secret"))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	resp, err := http.Post(gw.URL+"/deposits", "application/json", strings.NewReader(`{}`))
@@ -162,7 +207,7 @@ func TestNewHandler_WebhookStripe_PublicAndRawBodyPreserved(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("TRANSFERS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	gw := httptest.NewServer(newTestHandler("test-secret"))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	// Deliberately odd whitespace/field order: if anything on the path
@@ -203,12 +248,11 @@ func TestNewHandler_ProfileExactPath_NoRedirectAndUnstripped(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("AUTH_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	req, _ := http.NewRequest(http.MethodPatch, gw.URL+"/profile", strings.NewReader(`{"display_name":"Alice"}`))
-	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 	resp, err := noRedirectClient().Do(req)
 	if err != nil {
@@ -240,12 +284,11 @@ func TestNewHandler_ProfileAvatarSubpath_NoRedirectAndUnstripped(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("AUTH_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/profile/avatar/upload-url", nil)
-	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 	resp, err := noRedirectClient().Do(req)
 	if err != nil {
@@ -265,7 +308,7 @@ func TestNewHandler_ProfileRequiresJWT(t *testing.T) {
 	backend, _ := newRecordingBackend(t)
 	t.Setenv("AUTH_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	gw := httptest.NewServer(newTestHandler("test-secret"))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	resp, err := http.Get(gw.URL + "/profile")
@@ -286,12 +329,11 @@ func TestNewHandler_ProfileStripsClientSuppliedUserID(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("AUTH_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/profile", nil)
-	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "real-user"))
+	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "real-user"))
 	req.Header.Set("X-User-Id", "attacker-supplied-should-be-stripped")
 
 	resp, err := noRedirectClient().Do(req)
@@ -313,12 +355,11 @@ func TestNewHandler_AuthProfileStillStrips(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("AUTH_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/auth/profile", nil)
-	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 	resp, err := noRedirectClient().Do(req)
 	if err != nil {
@@ -341,12 +382,11 @@ func TestNewHandler_TransfersPrefixStillStrips(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("TRANSFERS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/transfers/", strings.NewReader(`{}`))
-	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+	req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 	resp, err := noRedirectClient().Do(req)
 	if err != nil {
@@ -366,8 +406,7 @@ func TestNewHandler_AccountsClientRoutesStripPrefix(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("ACCOUNTS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	for _, tc := range []struct{ path, wantBackendPath string }{
@@ -375,7 +414,7 @@ func TestNewHandler_AccountsClientRoutesStripPrefix(t *testing.T) {
 		{"/accounts/me/balance-history?range=week", "/me/balance-history"},
 	} {
 		req, _ := http.NewRequest(http.MethodGet, gw.URL+tc.path, nil)
-		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 		resp, err := noRedirectClient().Do(req)
 		if err != nil {
@@ -400,8 +439,7 @@ func TestNewHandler_AccountsOpsRoutesNotForwarded(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("ACCOUNTS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	const accountID = "0b7e7f3e-6f2a-4b53-9d36-4c1f0e6d2a11"
@@ -411,7 +449,7 @@ func TestNewHandler_AccountsOpsRoutesNotForwarded(t *testing.T) {
 		{http.MethodPost, "/accounts/me", `{}`},
 	} {
 		req, _ := http.NewRequest(tc.method, gw.URL+tc.path, strings.NewReader(tc.body))
-		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 		resp, err := noRedirectClient().Do(req)
 		if err != nil {
@@ -433,13 +471,12 @@ func TestNewHandler_InternalOnlyServicesNotProxied(t *testing.T) {
 	t.Setenv("FRAUD_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 	t.Setenv("NOTIFICATIONS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	for _, path := range []string{"/fraud/healthz", "/notifications/healthz"} {
 		req, _ := http.NewRequest(http.MethodGet, gw.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, "user-123"))
 
 		resp, err := noRedirectClient().Do(req)
 		if err != nil {

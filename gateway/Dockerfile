@@ -6,6 +6,7 @@
 FROM golang:1.25-alpine AS build
 WORKDIR /src
 COPY proto/gen/go ./proto/gen/go
+COPY pkg/authn ./pkg/authn
 COPY pkg/health ./pkg/health
 COPY pkg/svcauth ./pkg/svcauth
 COPY pkg/tracing ./pkg/tracing

@@ -11,6 +11,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"neobank/pkg/authn"
 	"neobank/pkg/outbox"
 	"neobank/pkg/pgha"
 	"neobank/pkg/tracing"
@@ -80,9 +81,11 @@ func main() {
 	if kafkaTopic == "" {
 		kafkaTopic = defaultKafkaTopic
 	}
-	jwtSecret := os.Getenv("JWT_SECRET")
-	if jwtSecret == "" {
-		log.Fatal("auth-svc: JWT_SECRET environment variable is required")
+	// The Ed25519 private key is the one secret that can mint access
+	// tokens, and auth-svc is the only service that holds it.
+	jwtKey, err := authn.PrivateKeyFromEnv()
+	if err != nil {
+		log.Fatalf("auth-svc: %v", err)
 	}
 	outboxRetention := defaultOutboxRetention
 	if v := os.Getenv("OUTBOX_RETENTION"); v != "" {
@@ -219,8 +222,8 @@ func main() {
 	http.HandleFunc("/register", registerHandler(pool, smtpAddr, smtpFrom))
 	http.HandleFunc("/verify-email", verifyEmailHandler(pool))
 	http.HandleFunc("/resend-verification", resendVerificationHandler(pool, rdb, smtpAddr, smtpFrom))
-	http.HandleFunc("/login", loginHandler(pool, rdb, jwtSecret))
-	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtSecret))
+	http.HandleFunc("/login", loginHandler(pool, rdb, jwtKey))
+	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtKey))
 	http.HandleFunc("/logout", logoutHandler(rdb))
 	http.HandleFunc("/forgot-password", forgotPasswordHandler(pool, rdb, smtpAddr, smtpFrom))
 	http.HandleFunc("/reset-password", resetPasswordHandler(pool, rdb))

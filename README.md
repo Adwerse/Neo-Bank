@@ -331,6 +331,7 @@ Requirements: Docker Desktop with Compose v2, Node.js 18 or later for the fronte
 ```bash
 git clone https://github.com/Adwerse/Neo-Bank && cd Neo-Bank
 cp .env.example .env
+go run ./pkg/authn/cmd/jwtkeygen >> .env                # Ed25519 key pair for access tokens
 echo "INTERNAL_SERVICE_TOKEN=$(openssl rand -hex 32)" >> .env
 docker compose up -d
 cd frontend && npm install && npm run dev      # http://localhost:5173
@@ -351,6 +352,7 @@ INTERNAL_SERVICE_TOKEN="<value from .env>" \
 | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | `.env` | Stripe test-mode secret key (`sk_test_…`); transfers-svc refuses to start without a value |
 | `STRIPE_WEBHOOK_SECRET` | `.env` | Webhook signing secret (`whsec_…`) printed by `stripe listen --forward-to localhost:8080/webhooks/stripe` |
+| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` | `.env` | Ed25519 key pair from `go run ./pkg/authn/cmd/jwtkeygen`. Only auth-svc gets the private key; everything that verifies tokens gets the public one |
 | `INTERNAL_SERVICE_TOKEN` | `.env` | Shared secret on every internal gRPC call and on accounts-svc's ops routes; compose refuses to start without it. Generate with `openssl rand -hex 32` |
 | `RECONCILE_STALE_AFTER` | `.env` | Optional; how long a transfer may stay `pending` before the worker checks it. Default 2 minutes |
 | `VITE_STRIPE_PUBLISHABLE_KEY` | `frontend/.env` | Stripe test-mode publishable key (`pk_test_…`) for the Payment Element |

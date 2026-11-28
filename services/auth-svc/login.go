@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	crand "crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -13,11 +14,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/argon2"
+
+	"neobank/pkg/authn"
 )
 
 const (
@@ -53,12 +55,6 @@ type authUser struct {
 	Status       string
 }
 
-type accessTokenClaims struct {
-	UserID string `json:"user_id"`
-	Email  string `json:"email"`
-	jwt.RegisteredClaims
-}
-
 type loginOutcome int
 
 const (
@@ -88,7 +84,7 @@ func init() {
 	dummyPasswordHash = hash
 }
 
-func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) http.HandlerFunc {
+func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -114,7 +110,7 @@ func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) http.
 			return
 		}
 
-		pair, err := issueTokenPair(ctx, rdb, jwtSecret, user)
+		pair, err := issueTokenPair(ctx, rdb, jwtKey, user)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
@@ -125,7 +121,7 @@ func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) http.
 	}
 }
 
-func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) http.HandlerFunc {
+func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -151,7 +147,7 @@ func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) htt
 			return
 		}
 
-		pair, err := issueTokenPair(ctx, rdb, jwtSecret, user)
+		pair, err := issueTokenPair(ctx, rdb, jwtKey, user)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
@@ -280,8 +276,8 @@ func findUserByID(ctx context.Context, pool *pgxpool.Pool, id string) (authUser,
 // issueTokenPair mints a fresh access+refresh pair for user and stores the
 // refresh token in Redis; it's the single place both login and refresh use
 // so the two never drift apart.
-func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtSecret string, user authUser) (tokenPairResponse, error) {
-	accessToken, err := newAccessToken(jwtSecret, user.ID, user.Email)
+func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtKey ed25519.PrivateKey, user authUser) (tokenPairResponse, error) {
+	accessToken, err := authn.Sign(jwtKey, user.ID, user.Email, accessTokenTTL)
 	if err != nil {
 		return tokenPairResponse{}, err
 	}
@@ -302,19 +298,6 @@ func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtSecret string, us
 	}
 
 	return tokenPairResponse{AccessToken: accessToken, RefreshToken: refreshToken}, nil
-}
-
-func newAccessToken(jwtSecret, userID, email string) (string, error) {
-	now := time.Now()
-	claims := accessTokenClaims{
-		UserID: userID,
-		Email:  email,
-		RegisteredClaims: jwt.RegisteredClaims{
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(accessTokenTTL)),
-		},
-	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(jwtSecret))
 }
 
 func generateRefreshToken() (string, error) {

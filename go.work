@@ -4,6 +4,7 @@ use (
 	./gateway
 	./infra/failover
 	./loadtest
+	./pkg/authn
 	./pkg/health
 	./pkg/iban
 	./pkg/outbox

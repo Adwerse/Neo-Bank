@@ -8,6 +8,10 @@ refresh-token state in Redis, `display_name`/`avatar_key` on the user row,
 and the `avatars` bucket in MinIO (via presigned URLs — bytes never pass
 through this service).
 
+It is the only holder of the Ed25519 private key (`JWT_PRIVATE_KEY`) that
+signs access tokens; everything else verifies them with the public key and
+cannot mint one (see `pkg/authn`).
+
 **API:** `POST /register`, `/verify-email`, `/login`, `/refresh`, `/logout`,
 `GET`/`PATCH /profile`, `POST /profile/avatar/upload-url`,
 `POST /profile/avatar/confirm`.

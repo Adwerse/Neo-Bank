@@ -37,7 +37,9 @@ services:
     environment:
       <<: *otel-env
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
-      JWT_SECRET: neobank_dev_jwt_secret_change_me
+      # Public half only: the gateway can verify access tokens, never mint
+      # them. See pkg/authn.
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?set JWT_PUBLIC_KEY in .env, see .env.example}
       KAFKA_BROKERS: kafka:9092
     depends_on:
       auth-svc:
@@ -57,7 +59,8 @@ services:
       REDIS_ADDR: redis:6379
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC: user.events
-      JWT_SECRET: neobank_dev_jwt_secret_change_me
+      # The only copy of the key that can mint access tokens.
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?set JWT_PRIVATE_KEY in .env, see .env.example}
       MINIO_ENDPOINT: minio:9000
       # Presigned URLs are signed against this endpoint instead — a client
       # outside the compose network (a browser, or `docker compose exec`-free

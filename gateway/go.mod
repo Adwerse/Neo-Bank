@@ -42,6 +42,7 @@ require (
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/grpc v1.83.0 // indirect
+	neobank/pkg/authn v0.0.0
 	neobank/pkg/svcauth v0.0.0
 )
 
@@ -52,3 +53,5 @@ replace neobank/proto/gen/go => ../proto/gen/go
 replace neobank/pkg/tracing => ../pkg/tracing
 
 replace neobank/pkg/svcauth => ../pkg/svcauth
+
+replace neobank/pkg/authn => ../pkg/authn
