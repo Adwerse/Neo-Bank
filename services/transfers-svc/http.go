@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc/codes"
@@ -23,11 +24,41 @@ type createTransferRequest struct {
 	Amount        int64  `json:"amount"`
 }
 
-// createTransferResponse embeds Transfer directly (so its fields flatten
-// into the JSON body) plus an optional Message, populated only when
+// transferView is the client-facing shape of a Transfer. It deliberately
+// leaves out sender_account_id and recipient_account_id: those are
+// internal ids, and handing a sender the recipient's account id used to be
+// the first step of an attack — send someone a cent by IBAN, read their
+// account id off the response, then target it through any route keyed by
+// account id. The client already knows the recipient by the IBAN it sent.
+type transferView struct {
+	ID                  string    `json:"id"`
+	IdempotencyKey      string    `json:"idempotency_key"`
+	Amount              int64     `json:"amount"`
+	Status              string    `json:"status"`
+	FailureReason       *string   `json:"failure_reason,omitempty"`
+	LedgerTransactionID *string   `json:"ledger_transaction_id,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+func newTransferView(t Transfer) transferView {
+	return transferView{
+		ID:                  t.ID,
+		IdempotencyKey:      t.IdempotencyKey,
+		Amount:              t.Amount,
+		Status:              t.Status,
+		FailureReason:       t.FailureReason,
+		LedgerTransactionID: t.LedgerTransactionID,
+		CreatedAt:           t.CreatedAt,
+		UpdatedAt:           t.UpdatedAt,
+	}
+}
+
+// createTransferResponse embeds transferView directly (so its fields
+// flatten into the JSON body) plus an optional Message, populated only when
 // settleTransfer couldn't reach a definite outcome.
 type createTransferResponse struct {
-	Transfer
+	transferView
 	Message string `json:"message,omitempty"`
 }
 
@@ -137,7 +168,7 @@ func createTransferHandler(pool *pgxpool.Pool, accountsClient accountsv1.Account
 			// current state as-is, without re-triggering settleTransfer.
 			// That's the whole point: a replay must never call ledger twice.
 			w.WriteHeader(http.StatusOK)
-			json.NewEncoder(w).Encode(createTransferResponse{Transfer: transfer})
+			json.NewEncoder(w).Encode(createTransferResponse{transferView: newTransferView(transfer)})
 			return
 		}
 
@@ -175,7 +206,7 @@ func createTransferHandler(pool *pgxpool.Pool, accountsClient accountsv1.Account
 			// resource was created either way, the JSON body's status
 			// field carries the actual news.
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(createTransferResponse{Transfer: transfer})
+			json.NewEncoder(w).Encode(createTransferResponse{transferView: newTransferView(transfer)})
 			return
 		case fraudCheckUncertain:
 			// A real degradation, unlike a rejection: fraud-svc could not
@@ -186,8 +217,8 @@ func createTransferHandler(pool *pgxpool.Pool, accountsClient accountsv1.Account
 			tracing.SetAttributes(ctx, tracing.TransferStatus(transfer.Status))
 			w.WriteHeader(http.StatusAccepted)
 			json.NewEncoder(w).Encode(createTransferResponse{
-				Transfer: transfer,
-				Message:  "fraud check unavailable, transfer still pending",
+				transferView: newTransferView(transfer),
+				Message:      "fraud check unavailable, transfer still pending",
 			})
 			return
 		}
@@ -209,14 +240,14 @@ func createTransferHandler(pool *pgxpool.Pool, accountsClient accountsv1.Account
 			tracing.Fail(ctx, "settlement_uncertain", nil)
 			w.WriteHeader(http.StatusAccepted)
 			json.NewEncoder(w).Encode(createTransferResponse{
-				Transfer: settled,
-				Message:  "transfer status unknown, still processing",
+				transferView: newTransferView(settled),
+				Message:      "transfer status unknown, still processing",
 			})
 			return
 		}
 
 		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(createTransferResponse{Transfer: settled})
+		json.NewEncoder(w).Encode(createTransferResponse{transferView: newTransferView(settled)})
 	}
 }
 

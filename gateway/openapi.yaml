@@ -495,7 +495,7 @@ paths:
       operationId: createTransfer
       summary: >
         Create a transfer from the caller's own account to a recipient
-        identified by IBAN. sender_account_id is never taken from the
+        identified by IBAN. The sender is never taken from the
         request body — it's derived from the bearer token. Only transfers
         within this bank are supported (no SEPA/inter-bank rail) — a
         structurally valid IBAN for a different institution is rejected
@@ -1015,8 +1015,6 @@ components:
       required:
         - id
         - idempotency_key
-        - sender_account_id
-        - recipient_account_id
         - amount
         - status
         - created_at
@@ -1027,12 +1025,6 @@ components:
           format: uuid
         idempotency_key:
           type: string
-        sender_account_id:
-          type: string
-          format: uuid
-        recipient_account_id:
-          type: string
-          format: uuid
         amount:
           type: integer
           format: int64

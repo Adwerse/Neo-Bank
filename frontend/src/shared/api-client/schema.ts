@@ -236,7 +236,7 @@ export interface paths {
         /** The caller's own transfer history (sent and received), newest first. */
         get: operations["listTransfers"];
         put?: never;
-        /** Create a transfer from the caller's own account to a recipient identified by IBAN. sender_account_id is never taken from the request body — it's derived from the bearer token. Only transfers within this bank are supported (no SEPA/inter-bank rail) — a structurally valid IBAN for a different institution is rejected with 400, distinctly from a malformed IBAN or an unknown recipient within this bank. */
+        /** Create a transfer from the caller's own account to a recipient identified by IBAN. The sender is never taken from the request body — it's derived from the bearer token. Only transfers within this bank are supported (no SEPA/inter-bank rail) — a structurally valid IBAN for a different institution is rejected with 400, distinctly from a malformed IBAN or an unknown recipient within this bank. */
         post: operations["createTransfer"];
         delete?: never;
         options?: never;
@@ -425,10 +425,6 @@ export interface components {
             /** Format: uuid */
             id: string;
             idempotency_key: string;
-            /** Format: uuid */
-            sender_account_id: string;
-            /** Format: uuid */
-            recipient_account_id: string;
             /** Format: int64 */
             amount: number;
             /** @enum {string} */
