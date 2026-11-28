@@ -222,9 +222,13 @@ func main() {
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "auth-svc"})
 	})
 
-	http.HandleFunc("/register", registerHandler(pool, smtpAddr, smtpFrom))
+	codeLimits := codeLimits{
+		verifyPerDay: int64(envPositiveInt("VERIFY_CODES_PER_DAY", defaultVerifyCodesPerDay)),
+		resetPerDay:  int64(envPositiveInt("RESET_CODES_PER_DAY", defaultResetCodesPerDay)),
+	}
+	http.HandleFunc("/register", registerHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
 	http.HandleFunc("/verify-email", verifyEmailHandler(pool))
-	http.HandleFunc("/resend-verification", resendVerificationHandler(pool, rdb, smtpAddr, smtpFrom))
+	http.HandleFunc("/resend-verification", resendVerificationHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
 	http.HandleFunc("/login", loginHandler(pool, rdb, jwtKey, loginLimiter{
 		rdb:         rdb,
 		maxPerEmail: int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_EMAIL", defaultLoginMaxFailuresPerEmail)),
@@ -233,7 +237,7 @@ func main() {
 	}))
 	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtKey))
 	http.HandleFunc("/logout", logoutHandler(rdb))
-	http.HandleFunc("/forgot-password", forgotPasswordHandler(pool, rdb, smtpAddr, smtpFrom))
+	http.HandleFunc("/forgot-password", forgotPasswordHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
 	http.HandleFunc("/reset-password", resetPasswordHandler(pool, rdb))
 	// Method-qualified (unlike the bare paths above): GET and PATCH are
 	// genuinely different operations here, and mixing a method-qualified

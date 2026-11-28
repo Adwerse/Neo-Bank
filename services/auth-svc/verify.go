@@ -196,7 +196,7 @@ const (
 	resendNotPending
 )
 
-func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string) http.HandlerFunc {
+func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string, limits codeLimits) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -222,6 +222,16 @@ func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, 
 		}
 		if !allowed {
 			writeJSONError(w, http.StatusTooManyRequests, "verification_code_cooldown")
+			return
+		}
+		// Shares the email_verify budget with /register (code_limit.go).
+		withinBudget, err := takeCodeIssue(ctx, rdb, "email_verify", req.Email, limits.verifyPerDay)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if !withinBudget {
+			writeJSONError(w, http.StatusTooManyRequests, "verification_code_daily_limit")
 			return
 		}
 

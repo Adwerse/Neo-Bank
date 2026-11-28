@@ -29,6 +29,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   no_active_verification_code: 'No active code found. Request a new one.',
   password_too_short: 'Password must be at least 8 characters',
   verification_code_cooldown: 'Please wait a moment before requesting another code',
+  verification_code_daily_limit: 'Too many codes have been requested for this email today. Please try again tomorrow.',
   too_many_verification_attempts: 'Too many attempts. Request a new code.',
   verification_code_expired: 'This code has expired. Request a new one.',
 

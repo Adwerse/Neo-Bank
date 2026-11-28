@@ -19,6 +19,12 @@ answers 429 with `Retry-After`. At most `ARGON2_MAX_CONCURRENCY` (default: CPU
 count) password hashes run at once; a request that cannot get a slot within
 five seconds gets 503 `server_busy` instead of adding 19 MiB to the heap.
 
+Codes are rationed per email: one per minute on each of `/register`,
+`/resend-verification` and `/forgot-password`, and per day at most
+`VERIFY_CODES_PER_DAY` (default 10, shared by register and resend) and
+`RESET_CODES_PER_DAY` (default 5). With 5 guesses per code, that bounds
+guessing at a 6-digit code to a few dozen tries per address per day.
+
 **API:** `POST /register`, `/verify-email`, `/login`, `/refresh`, `/logout`,
 `GET`/`PATCH /profile`, `POST /profile/avatar/upload-url`,
 `POST /profile/avatar/confirm`.

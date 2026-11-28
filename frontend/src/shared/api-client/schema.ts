@@ -532,7 +532,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Rate-limited; wait before retrying. */
+        /** @description Rate-limited; wait before retrying. On the code-issuing endpoints (/auth/register, /auth/resend-verification, /auth/forgot-password) the error is verification_code_cooldown (one code per email per minute) or, for register and resend, verification_code_daily_limit (VERIFY_CODES_PER_DAY codes per email per day, default 10). /auth/forgot-password never reports the daily limit: past it, it returns its usual 200 without sending a code. */
         TooManyRequests: {
             headers: {
                 [name: string]: unknown;
@@ -590,6 +590,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
         };
     };

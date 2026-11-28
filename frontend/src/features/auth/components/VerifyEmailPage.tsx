@@ -107,10 +107,11 @@ function VerifyEmailForm({ email }: { email: string }) {
       setMustResend(false)
       setVerifyError(null)
     } catch (err) {
-      // A 429 here means a code is already on its way (client/server
+      // A cooldown 429 means a code is already on its way (client/server
       // cooldowns briefly disagreeing) — not worth alarming the user over,
-      // the button just stays locked for the rest of the countdown.
-      if (isApiError(err) && err.status !== 429) {
+      // the button just stays locked for the rest of the countdown. The
+      // daily limit is different: no code is coming, so say so.
+      if (isApiError(err) && (err.status !== 429 || err.message === 'verification_code_daily_limit')) {
         setResendError(errorMessage(err.message))
       }
     } finally {

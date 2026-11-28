@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -34,7 +35,7 @@ type registerRequest struct {
 	Password string `json:"password"`
 }
 
-func registerHandler(pool *pgxpool.Pool, smtpAddr, smtpFrom string) http.HandlerFunc {
+func registerHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string, limits codeLimits) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -54,7 +55,32 @@ func registerHandler(pool *pgxpool.Pool, smtpAddr, smtpFrom string) http.Handler
 			return
 		}
 
-		passwordHash, err := hashPassword(r.Context(), req.Password)
+		ctx := r.Context()
+
+		// Same cooldown /resend-verification has always had: every
+		// register call for a pending email issues a fresh code (with 5
+		// fresh guesses) and sends an email, so without it /register was
+		// both a mail cannon and a way around the per-code attempt limit.
+		allowed, err := rdb.SetNX(ctx, "register:"+req.Email, "1", registerCooldown).Result()
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if !allowed {
+			writeJSONError(w, http.StatusTooManyRequests, "verification_code_cooldown")
+			return
+		}
+		withinBudget, err := takeCodeIssue(ctx, rdb, "email_verify", req.Email, limits.verifyPerDay)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if !withinBudget {
+			writeJSONError(w, http.StatusTooManyRequests, "verification_code_daily_limit")
+			return
+		}
+
+		passwordHash, err := hashPassword(ctx, req.Password)
 		if err != nil {
 			writeHashError(w, err)
 			return
@@ -66,7 +92,6 @@ func registerHandler(pool *pgxpool.Pool, smtpAddr, smtpFrom string) http.Handler
 			return
 		}
 
-		ctx := r.Context()
 		conflict, err := registerUserAndIssueCode(ctx, pool, req.Email, passwordHash, hashCode(code))
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")

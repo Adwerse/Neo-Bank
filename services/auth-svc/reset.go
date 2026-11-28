@@ -17,7 +17,7 @@ import (
 
 const forgotPasswordCooldown = 60 * time.Second
 
-func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string) http.HandlerFunc {
+func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string, limits codeLimits) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -46,6 +46,21 @@ func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtp
 			return
 		}
 
+		// Over the daily budget the response is the usual uniform 200, but
+		// no code is issued: a distinct error here would tell a caller the
+		// budget was being spent, and the legitimate owner already has the
+		// codes sent earlier today.
+		withinBudget, err := takeCodeIssue(ctx, rdb, "password_reset", req.Email, limits.resetPerDay)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if !withinBudget {
+			log.Printf("auth-svc: daily password-reset code limit reached for an email; no code issued")
+			writeForgotPasswordAccepted(w)
+			return
+		}
+
 		code, err := generateCode()
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
@@ -68,9 +83,16 @@ func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtp
 			}
 		}
 
-		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{"message": "if the email is registered, a reset code has been sent"})
+		writeForgotPasswordAccepted(w)
 	}
+}
+
+// writeForgotPasswordAccepted is the one response /forgot-password gives
+// for every well-formed request that is not rate limited, whether or not
+// the account exists and whether or not a code was actually issued.
+func writeForgotPasswordAccepted(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"message": "if the email is registered, a reset code has been sent"})
 }
 
 // issuePasswordResetCode issues a password_reset verification code for the
