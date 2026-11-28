@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/mail"
 	"net/smtp"
 	"time"
 
@@ -29,7 +28,8 @@ func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtp
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
-		if _, err := mail.ParseAddress(req.Email); err != nil {
+		req.Email = normalizeEmail(req.Email)
+		if !validEmail(req.Email) {
 			writeJSONError(w, http.StatusBadRequest, "invalid_email")
 			return
 		}
@@ -117,6 +117,7 @@ func resetPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client) http.HandlerFun
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
+		req.Email = normalizeEmail(req.Email)
 		if len(req.NewPassword) < 8 {
 			writeJSONError(w, http.StatusBadRequest, "password_too_short")
 			return

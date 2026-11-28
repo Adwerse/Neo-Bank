@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/mail"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,6 +46,7 @@ func verifyEmailHandler(pool *pgxpool.Pool) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
+		req.Email = normalizeEmail(req.Email)
 
 		ctx := r.Context()
 		outcome, _, attemptsRemaining, err := verifyEmailCode(ctx, pool, req.Email, req.Code)
@@ -207,7 +207,8 @@ func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, 
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
-		if _, err := mail.ParseAddress(req.Email); err != nil {
+		req.Email = normalizeEmail(req.Email)
+		if !validEmail(req.Email) {
 			writeJSONError(w, http.StatusBadRequest, "invalid_email")
 			return
 		}

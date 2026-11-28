@@ -93,6 +93,7 @@ func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateK
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
+		req.Email = normalizeEmail(req.Email)
 
 		ctx := r.Context()
 		user, outcome, err := authenticateUser(ctx, pool, req.Email, req.Password)

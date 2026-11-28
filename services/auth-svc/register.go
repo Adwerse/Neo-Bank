@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
-	"net/mail"
 	"net/smtp"
 
 	"github.com/jackc/pgx/v5"
@@ -44,8 +43,9 @@ func registerHandler(pool *pgxpool.Pool, smtpAddr, smtpFrom string) http.Handler
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
+		req.Email = normalizeEmail(req.Email)
 
-		if _, err := mail.ParseAddress(req.Email); err != nil {
+		if !validEmail(req.Email) {
 			writeJSONError(w, http.StatusBadRequest, "invalid_email")
 			return
 		}
