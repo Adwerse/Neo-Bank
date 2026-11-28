@@ -54,9 +54,9 @@ func registerHandler(pool *pgxpool.Pool, smtpAddr, smtpFrom string) http.Handler
 			return
 		}
 
-		passwordHash, err := hashPassword(req.Password)
+		passwordHash, err := hashPassword(r.Context(), req.Password)
 		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			writeHashError(w, err)
 			return
 		}
 
@@ -153,11 +153,16 @@ func invalidateAndIssueCode(ctx context.Context, tx pgx.Tx, userID, purpose, cod
 	return err
 }
 
-func hashPassword(password string) (string, error) {
+func hashPassword(ctx context.Context, password string) (string, error) {
 	salt := make([]byte, saltLen)
 	if _, err := crand.Read(salt); err != nil {
 		return "", err
 	}
+	release, err := acquireArgonSlot(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	hash := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version, argonMemory, argonTime, argonThreads,

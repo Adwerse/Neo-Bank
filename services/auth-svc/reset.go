@@ -126,7 +126,7 @@ func resetPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client) http.HandlerFun
 		ctx := r.Context()
 		outcome, userID, err := resetPassword(ctx, pool, req.Email, req.Code, req.NewPassword)
 		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			writeHashError(w, err)
 			return
 		}
 
@@ -190,7 +190,7 @@ func resetPassword(ctx context.Context, pool *pgxpool.Pool, email, code, newPass
 		return outcome, "", tx.Commit(ctx)
 	}
 
-	newHash, err := hashPassword(newPassword)
+	newHash, err := hashPassword(ctx, newPassword)
 	if err != nil {
 		return 0, "", err
 	}

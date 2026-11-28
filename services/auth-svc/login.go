@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -77,14 +78,14 @@ const (
 var dummyPasswordHash string
 
 func init() {
-	hash, err := hashPassword("timing-safety-placeholder")
+	hash, err := hashPassword(context.Background(), "timing-safety-placeholder")
 	if err != nil {
 		panic("auth-svc: failed to precompute dummy password hash: " + err.Error())
 	}
 	dummyPasswordHash = hash
 }
 
-func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey) http.HandlerFunc {
+func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey, limiter loginLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -96,19 +97,42 @@ func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateK
 		req.Email = normalizeEmail(req.Email)
 
 		ctx := r.Context()
-		user, outcome, err := authenticateUser(ctx, pool, req.Email, req.Password)
+		ip := clientIP(r)
+
+		// Checked before the password, so a blocked caller learns nothing
+		// and costs no argon2 work. The counters are keyed on the email
+		// whether or not an account exists, so a 429 reveals nothing either.
+		blocked, retryAfter, err := limiter.blocked(ctx, ip, req.Email)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Round(time.Second).Seconds())))
+			writeJSONError(w, http.StatusTooManyRequests, "too_many_login_attempts")
+			return
+		}
+
+		user, outcome, err := authenticateUser(ctx, pool, req.Email, req.Password)
+		if err != nil {
+			writeHashError(w, err)
 			return
 		}
 
 		switch outcome {
 		case loginInvalidCredentials:
+			if err := limiter.recordFailure(ctx, ip, req.Email); err != nil {
+				log.Printf("auth-svc: record failed login: %v", err)
+			}
 			writeJSONError(w, http.StatusUnauthorized, "invalid_credentials")
 			return
 		case loginNotVerified:
 			writeJSONError(w, http.StatusForbidden, "email_not_verified")
 			return
+		}
+
+		if err := limiter.reset(ctx, req.Email); err != nil {
+			log.Printf("auth-svc: reset failed-login counter: %v", err)
 		}
 
 		pair, err := issueTokenPair(ctx, rdb, jwtKey, user)
@@ -204,7 +228,7 @@ func authenticateUser(ctx context.Context, pool *pgxpool.Pool, email, password s
 		hash = user.PasswordHash
 	}
 
-	ok, err := verifyPassword(password, hash)
+	ok, err := verifyPassword(ctx, password, hash)
 	if err != nil {
 		return authUser{}, 0, err
 	}
@@ -313,7 +337,7 @@ func generateRefreshToken() (string, error) {
 // ($argon2id$v=%d$m=%d,t=%d,p=%d$salt$hash), re-derives a hash for password
 // using the parameters embedded in encodedHash, and compares in constant
 // time.
-func verifyPassword(password, encodedHash string) (bool, error) {
+func verifyPassword(ctx context.Context, password, encodedHash string) (bool, error) {
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false, errors.New("unsupported password hash format")
@@ -360,6 +384,11 @@ func verifyPassword(password, encodedHash string) (bool, error) {
 		return false, err
 	}
 
+	release, err := acquireArgonSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	computedHash := argon2.IDKey([]byte(password), salt, timeCost, memory, threads, uint32(len(storedHash)))
 	return subtle.ConstantTimeCompare(storedHash, computedHash) == 1, nil
 }

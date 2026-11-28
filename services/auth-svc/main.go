@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -117,6 +118,7 @@ func main() {
 		minioBucket = defaultMinioBucket
 	}
 	minioUseSSL := os.Getenv("MINIO_USE_SSL") == "true"
+	setArgonConcurrency(envPositiveInt("ARGON2_MAX_CONCURRENCY", runtime.NumCPU()))
 	avatarUploadRateLimit := defaultAvatarUploadRateLimit
 	if v := os.Getenv("AVATAR_UPLOAD_RATE_LIMIT"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -223,7 +225,12 @@ func main() {
 	http.HandleFunc("/register", registerHandler(pool, smtpAddr, smtpFrom))
 	http.HandleFunc("/verify-email", verifyEmailHandler(pool))
 	http.HandleFunc("/resend-verification", resendVerificationHandler(pool, rdb, smtpAddr, smtpFrom))
-	http.HandleFunc("/login", loginHandler(pool, rdb, jwtKey))
+	http.HandleFunc("/login", loginHandler(pool, rdb, jwtKey, loginLimiter{
+		rdb:         rdb,
+		maxPerEmail: int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_EMAIL", defaultLoginMaxFailuresPerEmail)),
+		maxPerIP:    int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_IP", defaultLoginMaxFailuresPerIP)),
+		window:      envDuration("LOGIN_FAILURE_WINDOW", defaultLoginFailureWindow),
+	}))
 	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtKey))
 	http.HandleFunc("/logout", logoutHandler(rdb))
 	http.HandleFunc("/forgot-password", forgotPasswordHandler(pool, rdb, smtpAddr, smtpFrom))
@@ -250,4 +257,32 @@ func main() {
 	if err := http.ListenAndServe(":"+port, tracing.Handler(http.DefaultServeMux, "auth-svc")); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// envPositiveInt reads a positive integer setting, falling back to def when
+// unset and refusing to start on a malformed value.
+func envPositiveInt(name string, def int) int {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		log.Fatalf("auth-svc: invalid %s %q: must be a positive integer", name, v)
+	}
+	return n
+}
+
+// envDuration reads a positive duration setting, falling back to def when
+// unset and refusing to start on a malformed value.
+func envDuration(name string, def time.Duration) time.Duration {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		log.Fatalf("auth-svc: invalid %s %q: must be a positive duration", name, v)
+	}
+	return d
 }

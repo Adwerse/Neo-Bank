@@ -61,6 +61,13 @@ services:
       KAFKA_TOPIC: user.events
       # The only copy of the key that can mint access tokens.
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?set JWT_PRIVATE_KEY in .env, see .env.example}
+      # Failed-login limits and the argon2 concurrency cap, left at their
+      # code defaults (see services/auth-svc/login_limit.go and argon.go) —
+      # present here so they are visible and tunable without a code change,
+      # same reasoning as IBAN_RESOLVE_RATE_LIMIT on accounts-svc.
+      LOGIN_MAX_FAILURES_PER_EMAIL: "10"
+      LOGIN_MAX_FAILURES_PER_IP: "50"
+      LOGIN_FAILURE_WINDOW: "15m"
       MINIO_ENDPOINT: minio:9000
       # Presigned URLs are signed against this endpoint instead — a client
       # outside the compose network (a browser, or `docker compose exec`-free

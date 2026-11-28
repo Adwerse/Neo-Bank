@@ -142,8 +142,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '429':
+          description: >
+            too_many_login_attempts — too many failed logins for this email
+            or from this IP within the window (services/auth-svc/login_limit.go).
+            Retry-After says when to try again. Refused even when the
+            password is right, until the window ends.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds until the limit resets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          description: server_busy — no password-hashing slot was free in time; retry shortly.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /auth/refresh:
     post:

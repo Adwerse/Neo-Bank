@@ -9,6 +9,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   // Generic / shared across services
   invalid_request_body: 'Something went wrong with that request, please try again',
   internal_error: 'Something went wrong on our end, please try again',
+  server_busy: 'The server is busy right now, please try again in a moment',
   missing_user_id_header: 'Your session looks invalid, please log in again',
   user_not_found: 'Account not found',
   account_not_found: 'Account not found',
@@ -20,6 +21,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   email_not_verified: 'Email not verified yet',
   verification_email_send_failed: 'Could not send the verification email, please try again',
   invalid_credentials: 'Incorrect email or password',
+  too_many_login_attempts: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
   invalid_email: 'Enter a valid email address',
   invalid_refresh_token: 'Your session has expired, please log in again',
   invalid_reset_code: 'This code is invalid or has expired. Request a new one on the password recovery page.',

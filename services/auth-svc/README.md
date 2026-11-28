@@ -12,6 +12,13 @@ It is the only holder of the Ed25519 private key (`JWT_PRIVATE_KEY`) that
 signs access tokens; everything else verifies them with the public key and
 cannot mint one (see `pkg/authn`).
 
+Failed logins are counted in Redis per email and per client IP
+(`LOGIN_MAX_FAILURES_PER_EMAIL`, default 10, and `LOGIN_MAX_FAILURES_PER_IP`,
+default 50, per `LOGIN_FAILURE_WINDOW`, default 15m); at the limit `/login`
+answers 429 with `Retry-After`. At most `ARGON2_MAX_CONCURRENCY` (default: CPU
+count) password hashes run at once; a request that cannot get a slot within
+five seconds gets 503 `server_busy` instead of adding 19 MiB to the heap.
+
 **API:** `POST /register`, `/verify-email`, `/login`, `/refresh`, `/logout`,
 `GET`/`PATCH /profile`, `POST /profile/avatar/upload-url`,
 `POST /profile/avatar/confirm`.
