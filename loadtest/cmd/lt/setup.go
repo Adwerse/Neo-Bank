@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"neobank/pkg/svcauth"
 	ledgerv1 "neobank/proto/gen/go/ledger/v1"
 )
 
@@ -62,6 +63,7 @@ func runSetup(ctx context.Context, args []string) error {
 	gatewayForK6 := fs.String("gateway-in-network", "http://gateway:8080", "gateway base URL as seen from the k6 container; recorded in fixtures.json")
 	mailpit := fs.String("mailpit", "http://localhost:8025", "Mailpit base URL, used to read verification codes")
 	ledgerAddr := fs.String("ledger", "localhost:8083", "ledger-svc gRPC address, used for funding")
+	internalToken := fs.String("internal-token", envOr("INTERNAL_SERVICE_TOKEN", ""), "internal service token ledger-svc requires on every RPC; defaults to $INTERNAL_SERVICE_TOKEN")
 	databaseURL := fs.String("database-url", envOr("DATABASE_URL", defaultDatabaseURL), "Postgres URL of the current leader")
 	prefix := fs.String("prefix", "lt", "run prefix; namespaces user emails and, via k6, idempotency keys")
 	out := fs.String("out", "loadtest/fixtures/fixtures.json", "where to write fixtures.json")
@@ -77,6 +79,11 @@ func runSetup(ctx context.Context, args []string) error {
 
 	if *refresh {
 		return refreshTokens(ctx, client, *gateway, *out)
+	}
+	// Checked before provisioning, not at funding time, so a missing token
+	// fails in a second instead of after registering every user.
+	if err := svcauth.ValidateToken(*internalToken); err != nil {
+		return fmt.Errorf("-internal-token: %w", err)
 	}
 
 	// Provisioning goes through the real public API — register, verify,
@@ -113,7 +120,7 @@ func runSetup(ctx context.Context, args []string) error {
 	}
 	log.Printf("setup: %d users ready", len(provisioned))
 
-	if err := fundAccounts(ctx, *databaseURL, *ledgerAddr, provisioned, *fund); err != nil {
+	if err := fundAccounts(ctx, *databaseURL, *ledgerAddr, *internalToken, provisioned, *fund); err != nil {
 		return err
 	}
 
@@ -389,8 +396,8 @@ func latestVerificationCode(ctx context.Context, client *http.Client, mailpit, e
 // moved during the run": every entry the load test produces is tagged with
 // its transfer's id (see transfers-svc's settleTransfer), and every entry
 // setup produces is not.
-func fundAccounts(ctx context.Context, databaseURL, ledgerAddr string, users []FixtureUser, target int64) error {
-	conn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+func fundAccounts(ctx context.Context, databaseURL, ledgerAddr, internalToken string, users []FixtureUser, target int64) error {
+	conn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), svcauth.DialOption(internalToken))
 	if err != nil {
 		return fmt.Errorf("create ledger gRPC client for %s: %w", ledgerAddr, err)
 	}

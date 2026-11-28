@@ -329,6 +329,7 @@ Requirements: Docker Desktop with Compose v2, Node.js 18 or later for the fronte
 ```bash
 git clone https://github.com/Adwerse/Neo-Bank && cd Neo-Bank
 cp .env.example .env
+echo "INTERNAL_SERVICE_TOKEN=$(openssl rand -hex 32)" >> .env
 docker compose up -d
 cd frontend && npm install && npm run dev      # http://localhost:5173
 ```
@@ -340,6 +341,7 @@ Everything except card deposits works without Stripe keys: registration, transfe
 ```bash
 DATABASE_URL="postgres://neobank:neobank_dev_password@localhost:5432/neobank?sslmode=disable" \
 LEDGER_GRPC_ADDR="localhost:8083" \
+INTERNAL_SERVICE_TOKEN="<value from .env>" \
   go run ./services/ledger-svc/cmd/devtopup --account-id <id from GET /accounts/me> --amount 50000
 ```
 
@@ -347,6 +349,7 @@ LEDGER_GRPC_ADDR="localhost:8083" \
 | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | `.env` | Stripe test-mode secret key (`sk_test_…`); transfers-svc refuses to start without a value |
 | `STRIPE_WEBHOOK_SECRET` | `.env` | Webhook signing secret (`whsec_…`) printed by `stripe listen --forward-to localhost:8080/webhooks/stripe` |
+| `INTERNAL_SERVICE_TOKEN` | `.env` | Shared secret on every internal gRPC call and on accounts-svc's ops routes; compose refuses to start without it. Generate with `openssl rand -hex 32` |
 | `RECONCILE_STALE_AFTER` | `.env` | Optional; how long a transfer may stay `pending` before the worker checks it. Default 2 minutes |
 | `VITE_STRIPE_PUBLISHABLE_KEY` | `frontend/.env` | Stripe test-mode publishable key (`pk_test_…`) for the Payment Element |
 
@@ -416,7 +419,7 @@ These are choices, not unfinished work. The reasoning for each is in [spec.md �
 - **Email is at-least-once.** An idempotency barrier makes duplicates rare; it cannot make them impossible.
 - **Fraud checks fail closed.** While fraud-svc is down, transfers wait in `pending` instead of skipping the check.
 - **A hot account tops out at 31.5 transfers/s.** That is the price of the row lock that prevents overdrafts.
-- **Services trust each other.** Internal gRPC has no mTLS or shared secret.
+- **Internal calls share one token.** Every gRPC call and accounts-svc's ops routes require `INTERNAL_SERVICE_TOKEN`, and gRPC reflection is off unless `GRPC_REFLECTION=true`. The token proves a caller was given the secret, not which service it is; per-service identity needs mTLS.
 - **Dev credentials live in `docker-compose.yml`.** Only the Stripe keys are real secrets, and they stay in the gitignored `.env`.
 - **etcd is a single node.** Production needs three or five.
 - **Tracing samples 100%.** Fine locally; at load-test volume Jaeger's in-memory store ran out of memory first.

@@ -4,6 +4,7 @@ COPY proto/gen/go ./proto/gen/go
 COPY pkg/iban ./pkg/iban
 COPY pkg/outbox ./pkg/outbox
 COPY pkg/pgha ./pkg/pgha
+COPY pkg/svcauth ./pkg/svcauth
 COPY pkg/tracing ./pkg/tracing
 COPY services/accounts-svc ./services/accounts-svc
 WORKDIR /src/services/accounts-svc

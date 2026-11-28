@@ -24,6 +24,7 @@
 //
 //	DATABASE_URL="postgres://neobank:neobank_dev_password@localhost:5432/neobank?sslmode=disable" \
 //	LEDGER_GRPC_ADDR="localhost:8083" \
+//	INTERNAL_SERVICE_TOKEN="<same value as in .env>" \
 //	  go run ./cmd/devtopup --account-id <accounts.id> --amount 50000
 package main
 
@@ -39,6 +40,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"neobank/pkg/svcauth"
 	ledgerv1 "neobank/proto/gen/go/ledger/v1"
 )
 
@@ -83,11 +85,17 @@ func main() {
 	if ledgerAddr == "" {
 		ledgerAddr = defaultLedgerAddr
 	}
+	// ledger-svc rejects every RPC without the internal service token, so
+	// this tool needs the same INTERNAL_SERVICE_TOKEN the stack runs with.
+	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("devtopup: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	conn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), svcauth.DialOption(internalToken))
 	if err != nil {
 		log.Fatalf("devtopup: failed to create ledger gRPC client for %s: %v", ledgerAddr, err)
 	}

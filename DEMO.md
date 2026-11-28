@@ -92,6 +92,7 @@ and narrate the `succeeded → credited` flow from the code:
 ```bash
 DATABASE_URL="postgres://neobank:neobank_dev_password@localhost:5432/neobank?sslmode=disable" \
 LEDGER_GRPC_ADDR="localhost:8083" \
+INTERNAL_SERVICE_TOKEN="<value from .env>" \
   go run ./services/ledger-svc/cmd/devtopup --account-id <accounts.id from /accounts/me> --amount 50000
 ```
 

@@ -14,6 +14,7 @@ import (
 
 	"neobank/pkg/outbox"
 	"neobank/pkg/pgha"
+	"neobank/pkg/svcauth"
 	"neobank/pkg/tracing"
 	accountsv1 "neobank/proto/gen/go/accounts/v1"
 	fraudv1 "neobank/proto/gen/go/fraud/v1"
@@ -113,6 +114,10 @@ func main() {
 	// failure is logged rather than fatal: observability going down must
 	// not take the service with it — the global provider simply stays the
 	// API's no-op and everything else behaves identically.
+	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("transfers-svc: %v", err)
+	}
 	shutdownTracing, err := tracing.Init(context.Background(), "transfers-svc")
 	if err != nil {
 		log.Printf("transfers-svc: tracing disabled: %v", err)
@@ -185,7 +190,7 @@ func main() {
 	// accounts-svc's own ledger client tolerates a not-yet-ready dependency
 	// at startup. accounts-svc speaks plaintext gRPC inside the cluster (no
 	// TLS), same as its own server setup.
-	accountsConn, err := grpc.NewClient(accountsAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption())
+	accountsConn, err := grpc.NewClient(accountsAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption(), svcauth.DialOption(internalToken))
 	if err != nil {
 		log.Fatalf("transfers-svc: failed to create accounts gRPC client for %s: %v", accountsAddr, err)
 	}
@@ -193,7 +198,7 @@ func main() {
 	accountsClient := accountsv1.NewAccountsServiceClient(accountsConn)
 
 	// Same lazy-dial reasoning as accountsConn above.
-	fraudConn, err := grpc.NewClient(fraudAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption())
+	fraudConn, err := grpc.NewClient(fraudAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption(), svcauth.DialOption(internalToken))
 	if err != nil {
 		log.Fatalf("transfers-svc: failed to create fraud gRPC client for %s: %v", fraudAddr, err)
 	}
@@ -201,7 +206,7 @@ func main() {
 	fraudClient := fraudv1.NewFraudServiceClient(fraudConn)
 
 	// Same lazy-dial reasoning as accountsConn above.
-	ledgerConn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption())
+	ledgerConn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption(), svcauth.DialOption(internalToken))
 	if err != nil {
 		log.Fatalf("transfers-svc: failed to create ledger gRPC client for %s: %v", ledgerAddr, err)
 	}

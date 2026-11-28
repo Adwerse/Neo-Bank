@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"neobank/pkg/health"
+	"neobank/pkg/svcauth"
 	"neobank/pkg/tracing"
 )
 
@@ -34,6 +35,10 @@ func main() {
 	jwtSecret := os.Getenv("JWT_SECRET")
 	if jwtSecret == "" {
 		log.Fatal("gateway: JWT_SECRET environment variable is required")
+	}
+	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("gateway: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -62,7 +67,7 @@ func main() {
 
 	ws := newWSServer(ctx, jwtSecret)
 
-	accountCache := newAccountCache(envDurationOr("ACCOUNT_CACHE_TTL", defaultAccountCacheTTL), envOr("ACCOUNTS_SVC_ADDR", "accounts-svc:8082"))
+	accountCache := newAccountCache(envDurationOr("ACCOUNT_CACHE_TTL", defaultAccountCacheTTL), envOr("ACCOUNTS_SVC_ADDR", "accounts-svc:8082"), internalToken)
 	startKafkaConsumers(ctx, ws.registry, accountCache)
 
 	srv := &http.Server{Addr: ":" + port, Handler: newHandler(jwtSecret, ws)}

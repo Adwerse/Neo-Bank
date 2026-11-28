@@ -8,6 +8,7 @@ use (
 	./pkg/iban
 	./pkg/outbox
 	./pkg/pgha
+	./pkg/svcauth
 	./pkg/tracing
 	./proto/gen/go
 	./services/accounts-svc

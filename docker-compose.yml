@@ -18,6 +18,7 @@ services:
       - "8080:8080"
     environment:
       <<: *otel-env
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
       JWT_SECRET: neobank_dev_jwt_secret_change_me
       KAFKA_BROKERS: kafka:9092
     depends_on:
@@ -70,6 +71,7 @@ services:
       - "9082:9082"
     environment:
       <<: *otel-env
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
       DATABASE_URL: postgres://neobank:neobank_dev_password@pg-haproxy:5432/neobank?sslmode=disable
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC: user.events
@@ -100,6 +102,7 @@ services:
       - "8083:8083"
     environment:
       <<: *otel-env
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
       DATABASE_URL: postgres://neobank:neobank_dev_password@pg-haproxy:5432/neobank?sslmode=disable
     depends_on:
       pg-haproxy:
@@ -113,6 +116,7 @@ services:
       - "8084:8084"
     environment:
       <<: *otel-env
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
       DATABASE_URL: postgres://neobank:neobank_dev_password@pg-haproxy:5432/neobank?sslmode=disable
       # Same role/password — a standby is a physical copy of the leader,
       # cluster-wide catalog data (roles included) and all, so `neobank`
@@ -161,6 +165,7 @@ services:
       - "9085:9085"
     environment:
       <<: *otel-env
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env, see .env.example}
       DATABASE_URL: postgres://neobank:neobank_dev_password@pg-haproxy:5432/neobank?sslmode=disable
       GRPC_PORT: "9085"
     depends_on:
