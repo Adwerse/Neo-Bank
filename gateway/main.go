@@ -107,6 +107,22 @@ func newHandler(jwtSecret string, ws *wsServer) http.Handler {
 		mux.Handle(rt.prefix+"/", newProxy(rt.prefix, rt.addr))
 	}
 
+	// accounts-svc gets an allowlist rather than a subtree. Its mux also
+	// serves GET /{id} and PATCH /{id}/status, which are ops surface: the
+	// gateway's own account cache calls GET /{id} directly over the
+	// internal network, but a client that could reach PATCH /{id}/status
+	// could freeze or permanently close anyone's account. The "/accounts/"
+	// catch-all answers every other path here, so none of them is ever
+	// forwarded.
+	accountsProxy := newProxy("/accounts", envOr("ACCOUNTS_SVC_ADDR", "accounts-svc:8082"))
+	for _, pattern := range accountsClientRoutes {
+		mux.Handle(pattern, accountsProxy)
+	}
+	mux.HandleFunc("/accounts/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		writeJSONError(w, http.StatusNotFound, "not_found")
+	})
+
 	// POST /deposits, GET /deposits/{id}, and POST /webhooks/stripe all
 	// live on transfers-svc's own mux as top-level paths (siblings of "/",
 	// see services/transfers-svc/main.go) rather than nested under an

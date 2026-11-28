@@ -4,19 +4,18 @@ info:
   version: 0.1.0
   description: >
     HTTP contract exposed by the Gateway (services/gateway) to browser
-    clients. /auth/* proxies to auth-svc, /accounts/* proxies to
-    accounts-svc, /transfers/* and /deposits/* proxy to transfers-svc —
-    see gateway/proxy.go and gateway/main.go's newHandler for the routing
-    table and gateway/middleware.go for which paths require a bearer
-    token.
+    clients. /auth/* proxies to auth-svc, /transfers/* and /deposits/*
+    proxy to transfers-svc, and exactly the two /accounts/me paths below
+    proxy to accounts-svc — see gateway/proxy.go and gateway/main.go's
+    newHandler for the routing table and gateway/middleware.go for which
+    paths require a bearer token.
 
-    Only endpoints the frontend actually consumes are documented here, not
-    every route accounts-svc happens to expose behind the Gateway (e.g.
-    GET /accounts/{id} and PATCH /accounts/{id}/status are internal/ops
-    surface, not used by this client, and intentionally left out). For the
-    same reason, POST /webhooks/stripe is deliberately absent: Stripe
-    calls it, never the browser, so it isn't part of this client contract
-    — see services/transfers-svc/webhook.go for that endpoint instead.
+    accounts-svc's ops routes (GET /{id}, PATCH /{id}/status) are not
+    reachable through the Gateway at all: every /accounts/* path other than
+    the two documented here is answered with 404 by the Gateway itself.
+    POST /webhooks/stripe is deliberately absent: Stripe calls it, never
+    the browser, so it isn't part of this client contract — see
+    services/transfers-svc/webhook.go for that endpoint instead.
 servers:
   - url: http://localhost:8080
     description: >

@@ -335,8 +335,8 @@ func TestNewHandler_AuthProfileStillStrips(t *testing.T) {
 }
 
 // TestNewHandler_TransfersPrefixStillStrips is a regression guard: the new
-// no-strip routes must not disturb the existing "/transfers" (and
-// auth/accounts/fraud/notifications) prefix-stripping behavior.
+// no-strip routes must not disturb the existing "/transfers" (and "/auth")
+// prefix-stripping behavior.
 func TestNewHandler_TransfersPrefixStillStrips(t *testing.T) {
 	backend, rec := newRecordingBackend(t)
 	t.Setenv("TRANSFERS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
@@ -359,5 +359,95 @@ func TestNewHandler_TransfersPrefixStillStrips(t *testing.T) {
 	}
 	if rec.path != "/" {
 		t.Errorf("backend saw path %q, want %q (the /transfers prefix must still be stripped)", rec.path, "/")
+	}
+}
+
+func TestNewHandler_AccountsClientRoutesStripPrefix(t *testing.T) {
+	backend, rec := newRecordingBackend(t)
+	t.Setenv("ACCOUNTS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
+
+	const secret = "test-secret"
+	gw := httptest.NewServer(newTestHandler(secret))
+	t.Cleanup(gw.Close)
+
+	for _, tc := range []struct{ path, wantBackendPath string }{
+		{"/accounts/me", "/me"},
+		{"/accounts/me/balance-history?range=week", "/me/balance-history"},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, gw.URL+tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+
+		resp, err := noRedirectClient().Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status = %d, want %d", tc.path, resp.StatusCode, http.StatusOK)
+		}
+		if rec.path != tc.wantBackendPath {
+			t.Errorf("GET %s: backend saw path %q, want %q", tc.path, rec.path, tc.wantBackendPath)
+		}
+	}
+}
+
+// TestNewHandler_AccountsOpsRoutesNotForwarded guards the hole where any
+// logged-in user could freeze or close someone else's account through
+// PATCH /accounts/{id}/status, or read their account by id: those routes
+// are ops surface and must never reach accounts-svc from a client.
+func TestNewHandler_AccountsOpsRoutesNotForwarded(t *testing.T) {
+	backend, rec := newRecordingBackend(t)
+	t.Setenv("ACCOUNTS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
+
+	const secret = "test-secret"
+	gw := httptest.NewServer(newTestHandler(secret))
+	t.Cleanup(gw.Close)
+
+	const accountID = "0b7e7f3e-6f2a-4b53-9d36-4c1f0e6d2a11"
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodGet, "/accounts/" + accountID, ""},
+		{http.MethodPatch, "/accounts/" + accountID + "/status", `{"status":"closed"}`},
+		{http.MethodPost, "/accounts/me", `{}`},
+	} {
+		req, _ := http.NewRequest(tc.method, gw.URL+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+
+		resp, err := noRedirectClient().Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+		}
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s %s: status = %d, want %d", tc.method, tc.path, resp.StatusCode, http.StatusNotFound)
+		}
+	}
+	if rec.method != "" {
+		t.Errorf("backend saw %s %s — ops routes must never be forwarded", rec.method, rec.path)
+	}
+}
+
+func TestNewHandler_InternalOnlyServicesNotProxied(t *testing.T) {
+	backend, rec := newRecordingBackend(t)
+	t.Setenv("FRAUD_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
+	t.Setenv("NOTIFICATIONS_SVC_ADDR", strings.TrimPrefix(backend.URL, "http://"))
+
+	const secret = "test-secret"
+	gw := httptest.NewServer(newTestHandler(secret))
+	t.Cleanup(gw.Close)
+
+	for _, path := range []string{"/fraud/healthz", "/notifications/healthz"} {
+		req, _ := http.NewRequest(http.MethodGet, gw.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+signedTestJWT(t, secret, "user-123"))
+
+		resp, err := noRedirectClient().Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+	}
+	if rec.method != "" {
+		t.Errorf("backend saw %s %s — fraud-svc and notifications-svc have no client API to proxy", rec.method, rec.path)
 	}
 }
