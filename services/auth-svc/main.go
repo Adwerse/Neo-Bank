@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"log"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
+	"neobank/pkg/authn"
 	"neobank/pkg/outbox"
 	"neobank/pkg/pgha"
 	"neobank/pkg/tracing"
@@ -80,9 +83,11 @@ func main() {
 	if kafkaTopic == "" {
 		kafkaTopic = defaultKafkaTopic
 	}
-	jwtSecret := os.Getenv("JWT_SECRET")
-	if jwtSecret == "" {
-		log.Fatal("auth-svc: JWT_SECRET environment variable is required")
+	// The Ed25519 private key is the one secret that can mint access
+	// tokens, and auth-svc is the only service that holds it.
+	jwtKey, err := authn.PrivateKeyFromEnv()
+	if err != nil {
+		log.Fatalf("auth-svc: %v", err)
 	}
 	outboxRetention := defaultOutboxRetention
 	if v := os.Getenv("OUTBOX_RETENTION"); v != "" {
@@ -113,6 +118,7 @@ func main() {
 		minioBucket = defaultMinioBucket
 	}
 	minioUseSSL := os.Getenv("MINIO_USE_SSL") == "true"
+	setArgonConcurrency(envPositiveInt("ARGON2_MAX_CONCURRENCY", runtime.NumCPU()))
 	avatarUploadRateLimit := defaultAvatarUploadRateLimit
 	if v := os.Getenv("AVATAR_UPLOAD_RATE_LIMIT"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -216,22 +222,40 @@ func main() {
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "auth-svc"})
 	})
 
-	http.HandleFunc("/register", registerHandler(pool, smtpAddr, smtpFrom))
+	codeLimits := codeLimits{
+		verifyPerDay: int64(envPositiveInt("VERIFY_CODES_PER_DAY", defaultVerifyCodesPerDay)),
+		resetPerDay:  int64(envPositiveInt("RESET_CODES_PER_DAY", defaultResetCodesPerDay)),
+	}
+	http.HandleFunc("/register", registerHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
 	http.HandleFunc("/verify-email", verifyEmailHandler(pool))
-	http.HandleFunc("/resend-verification", resendVerificationHandler(pool, rdb, smtpAddr, smtpFrom))
-	http.HandleFunc("/login", loginHandler(pool, rdb, jwtSecret))
-	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtSecret))
-	http.HandleFunc("/logout", logoutHandler(rdb))
-	http.HandleFunc("/forgot-password", forgotPasswordHandler(pool, rdb, smtpAddr, smtpFrom))
+	http.HandleFunc("/resend-verification", resendVerificationHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
+	// COOKIE_SECURE=false only for plain-http local development; anywhere
+	// else the refresh cookie must never travel unencrypted.
+	cookies := refreshCookie{secure: os.Getenv("COOKIE_SECURE") != "false"}
+	http.HandleFunc("/login", loginHandler(pool, rdb, jwtKey, loginLimiter{
+		rdb:         rdb,
+		maxPerEmail: int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_EMAIL", defaultLoginMaxFailuresPerEmail)),
+		maxPerIP:    int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_IP", defaultLoginMaxFailuresPerIP)),
+		window:      envDuration("LOGIN_FAILURE_WINDOW", defaultLoginFailureWindow),
+	}, cookies))
+	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtKey, cookies))
+	http.HandleFunc("/logout", logoutHandler(rdb, cookies))
+	http.HandleFunc("/forgot-password", forgotPasswordHandler(pool, rdb, smtpAddr, smtpFrom, codeLimits))
 	http.HandleFunc("/reset-password", resetPasswordHandler(pool, rdb))
 	// Method-qualified (unlike the bare paths above): GET and PATCH are
 	// genuinely different operations here, and mixing a method-qualified
 	// pattern into an otherwise bare-path mux is supported — accounts-svc
 	// already does the same thing on its own mux.
-	http.HandleFunc("GET /profile", getProfileHandler(pool, avatarStore))
-	http.HandleFunc("PATCH /profile", updateProfileHandler(pool, avatarStore))
-	http.HandleFunc("POST /profile/avatar/upload-url", uploadAvatarURLHandler(pool, avatarStore, avatarUploadRateLimit, avatarUploadRateWindow))
-	http.HandleFunc("POST /profile/avatar/confirm", confirmAvatarHandler(pool, avatarStore))
+	//
+	// The profile routes verify the access token themselves
+	// (authn.RequireUser) against the public half of this service's own
+	// signing key, instead of trusting the X-User-Id the gateway sets.
+	jwtPublicKey := jwtKey.Public().(ed25519.PublicKey)
+	user := func(h http.Handler) http.Handler { return authn.RequireUser(jwtPublicKey, h) }
+	http.Handle("GET /profile", user(getProfileHandler(pool, avatarStore)))
+	http.Handle("PATCH /profile", user(updateProfileHandler(pool, avatarStore)))
+	http.Handle("POST /profile/avatar/upload-url", user(uploadAvatarURLHandler(pool, avatarStore, avatarUploadRateLimit, avatarUploadRateWindow)))
+	http.Handle("POST /profile/avatar/confirm", user(confirmAvatarHandler(pool, avatarStore)))
 
 	log.Printf("auth-svc listening on :%s", port)
 	// http.DefaultServeMux named explicitly rather than passing nil:
@@ -240,4 +264,32 @@ func main() {
 	if err := http.ListenAndServe(":"+port, tracing.Handler(http.DefaultServeMux, "auth-svc")); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// envPositiveInt reads a positive integer setting, falling back to def when
+// unset and refusing to start on a malformed value.
+func envPositiveInt(name string, def int) int {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		log.Fatalf("auth-svc: invalid %s %q: must be a positive integer", name, v)
+	}
+	return n
+}
+
+// envDuration reads a positive duration setting, falling back to def when
+// unset and refusing to start on a malformed value.
+func envDuration(name string, def time.Duration) time.Duration {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		log.Fatalf("auth-svc: invalid %s %q: must be a positive duration", name, v)
+	}
+	return d
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -10,7 +11,9 @@ import (
 	"syscall"
 	"time"
 
+	"neobank/pkg/authn"
 	"neobank/pkg/health"
+	"neobank/pkg/svcauth"
 	"neobank/pkg/tracing"
 )
 
@@ -31,9 +34,13 @@ func main() {
 	if port == "" {
 		port = defaultPort
 	}
-	jwtSecret := os.Getenv("JWT_SECRET")
-	if jwtSecret == "" {
-		log.Fatal("gateway: JWT_SECRET environment variable is required")
+	jwtPublicKey, err := authn.PublicKeyFromEnv()
+	if err != nil {
+		log.Fatalf("gateway: %v", err)
+	}
+	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("gateway: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -60,12 +67,12 @@ func main() {
 		}
 	}()
 
-	ws := newWSServer(ctx, jwtSecret)
+	ws := newWSServer(ctx, jwtPublicKey)
 
-	accountCache := newAccountCache(envDurationOr("ACCOUNT_CACHE_TTL", defaultAccountCacheTTL), envOr("ACCOUNTS_SVC_ADDR", "accounts-svc:8082"))
+	accountCache := newAccountCache(envDurationOr("ACCOUNT_CACHE_TTL", defaultAccountCacheTTL), envOr("ACCOUNTS_SVC_ADDR", "accounts-svc:8082"), internalToken)
 	startKafkaConsumers(ctx, ws.registry, accountCache)
 
-	srv := &http.Server{Addr: ":" + port, Handler: newHandler(jwtSecret, ws)}
+	srv := &http.Server{Addr: ":" + port, Handler: newHandler(jwtPublicKey, ws)}
 
 	go func() {
 		<-ctx.Done()
@@ -86,12 +93,13 @@ func main() {
 // newHandler builds the full gateway handler (routing + JWT middleware),
 // separated from main() so gateway_test.go can exercise real routing
 // behavior (redirects, prefix stripping, the public webhook allowlist)
-// against an httptest.Server without a live JWT_SECRET/port bind. ws is
-// built by the caller (main(), or a test) rather than here, so that
-// caller can also hand the same ws.registry to startKafkaConsumers —
+// against an httptest.Server without a live key from the environment or a
+// port bind. ws is built by the caller (main(), or a test) rather than
+// here, so that caller can also hand the same ws.registry to
+// startKafkaConsumers —
 // newHandler itself stays pure HTTP wiring with no Kafka side effect,
 // safe to call repeatedly from tests.
-func newHandler(jwtSecret string, ws *wsServer) http.Handler {
+func newHandler(jwtPublicKey ed25519.PublicKey, ws *wsServer) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +114,22 @@ func newHandler(jwtSecret string, ws *wsServer) http.Handler {
 	for _, rt := range routes() {
 		mux.Handle(rt.prefix+"/", newProxy(rt.prefix, rt.addr))
 	}
+
+	// accounts-svc gets an allowlist rather than a subtree. Its mux also
+	// serves GET /{id} and PATCH /{id}/status, which are ops surface: the
+	// gateway's own account cache calls GET /{id} directly over the
+	// internal network, but a client that could reach PATCH /{id}/status
+	// could freeze or permanently close anyone's account. The "/accounts/"
+	// catch-all answers every other path here, so none of them is ever
+	// forwarded.
+	accountsProxy := newProxy("/accounts", envOr("ACCOUNTS_SVC_ADDR", "accounts-svc:8082"))
+	for _, pattern := range accountsClientRoutes {
+		mux.Handle(pattern, accountsProxy)
+	}
+	mux.HandleFunc("/accounts/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		writeJSONError(w, http.StatusNotFound, "not_found")
+	})
 
 	// POST /deposits, GET /deposits/{id}, and POST /webhooks/stripe all
 	// live on transfers-svc's own mux as top-level paths (siblings of "/",
@@ -157,5 +181,9 @@ func newHandler(jwtSecret string, ws *wsServer) http.Handler {
 	// still produces a trace showing where it died. The reverse order
 	// would make every rejected request invisible, which is exactly the
 	// kind of request someone goes looking for.
-	return tracing.Handler(jwtMiddleware(mux, jwtSecret), "gateway")
+	//
+	// securityMiddleware sits outside the JWT check so that body limits and
+	// security headers apply to every response, a 401 included.
+	maxBody := int64(envIntOr("MAX_REQUEST_BODY_BYTES", defaultMaxRequestBodyBytes))
+	return tracing.Handler(securityMiddleware(jwtMiddleware(mux, jwtPublicKey), maxBody), "gateway")
 }

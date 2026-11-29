@@ -9,17 +9,17 @@ const ERROR_MESSAGES: Record<string, string> = {
   // Generic / shared across services
   invalid_request_body: 'Something went wrong with that request, please try again',
   internal_error: 'Something went wrong on our end, please try again',
+  server_busy: 'The server is busy right now, please try again in a moment',
   missing_user_id_header: 'Your session looks invalid, please log in again',
   user_not_found: 'Account not found',
   account_not_found: 'Account not found',
   account_not_active: "This account isn't active right now",
 
   // auth-svc
-  email_already_registered: 'This email is already registered',
-  email_already_verified: 'This email is already verified',
   email_not_verified: 'Email not verified yet',
   verification_email_send_failed: 'Could not send the verification email, please try again',
   invalid_credentials: 'Incorrect email or password',
+  too_many_login_attempts: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
   invalid_email: 'Enter a valid email address',
   invalid_refresh_token: 'Your session has expired, please log in again',
   invalid_reset_code: 'This code is invalid or has expired. Request a new one on the password recovery page.',
@@ -27,6 +27,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   no_active_verification_code: 'No active code found. Request a new one.',
   password_too_short: 'Password must be at least 8 characters',
   verification_code_cooldown: 'Please wait a moment before requesting another code',
+  verification_code_daily_limit: 'Too many codes have been requested for this email today. Please try again tomorrow.',
   too_many_verification_attempts: 'Too many attempts. Request a new code.',
   verification_code_expired: 'This code has expired. Request a new one.',
 

@@ -81,7 +81,7 @@ Liam's desktop dashboard a moment after Maya's €120.00 transfer: the toast, th
 
 ## Architecture
 
-The browser talks only to the Gateway. The Gateway validates the JWT, sets `X-User-Id`, and proxies by path prefix. Services call each other over gRPC. ledger-svc has no HTTP API and is unreachable from the Gateway.
+The browser talks only to the Gateway. The Gateway validates the JWT, sets `X-User-Id`, and proxies by path prefix. Each service verifies the token again before trusting a user id, so reaching a service without the Gateway gets you nothing. Services call each other over gRPC. ledger-svc has no HTTP API and is unreachable from the Gateway.
 
 ```mermaid
 flowchart TB
@@ -117,6 +117,8 @@ flowchart LR
     notif -.->|"after 5 attempts"| dlq[["transfer.events.dlq"]]
     gw -->|"balance.changed"| ws(["browser WebSocket"])
 ```
+
+Ports are container ports. Only the gateway, ledger-svc and transfers-svc are published to the host, and only on `127.0.0.1` (see the note at the top of `docker-compose.yml`); the rest are reachable from other containers only.
 
 | Service | Owns | Talks to | Port |
 | --- | --- | --- | --- |
@@ -329,6 +331,8 @@ Requirements: Docker Desktop with Compose v2, Node.js 18 or later for the fronte
 ```bash
 git clone https://github.com/Adwerse/Neo-Bank && cd Neo-Bank
 cp .env.example .env
+go run ./pkg/authn/cmd/jwtkeygen >> .env                # Ed25519 key pair for access tokens
+echo "INTERNAL_SERVICE_TOKEN=$(openssl rand -hex 32)" >> .env
 docker compose up -d
 cd frontend && npm install && npm run dev      # http://localhost:5173
 ```
@@ -340,6 +344,7 @@ Everything except card deposits works without Stripe keys: registration, transfe
 ```bash
 DATABASE_URL="postgres://neobank:neobank_dev_password@localhost:5432/neobank?sslmode=disable" \
 LEDGER_GRPC_ADDR="localhost:8083" \
+INTERNAL_SERVICE_TOKEN="<value from .env>" \
   go run ./services/ledger-svc/cmd/devtopup --account-id <id from GET /accounts/me> --amount 50000
 ```
 
@@ -347,6 +352,8 @@ LEDGER_GRPC_ADDR="localhost:8083" \
 | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | `.env` | Stripe test-mode secret key (`sk_test_…`); transfers-svc refuses to start without a value |
 | `STRIPE_WEBHOOK_SECRET` | `.env` | Webhook signing secret (`whsec_…`) printed by `stripe listen --forward-to localhost:8080/webhooks/stripe` |
+| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` | `.env` | Ed25519 key pair from `go run ./pkg/authn/cmd/jwtkeygen`. Only auth-svc gets the private key; everything that verifies tokens gets the public one |
+| `INTERNAL_SERVICE_TOKEN` | `.env` | Shared secret on every internal gRPC call and on accounts-svc's ops routes; compose refuses to start without it. Generate with `openssl rand -hex 32` |
 | `RECONCILE_STALE_AFTER` | `.env` | Optional; how long a transfer may stay `pending` before the worker checks it. Default 2 minutes |
 | `VITE_STRIPE_PUBLISHABLE_KEY` | `frontend/.env` | Stripe test-mode publishable key (`pk_test_…`) for the Payment Element |
 
@@ -360,6 +367,8 @@ Without a running `stripe listen`, deposits still settle: after two minutes the 
 | http://localhost:16686 | Jaeger, traces |
 | `localhost:5432` / `5433` / `5434` | Postgres via HAProxy: current leader / any standby / synchronous standby |
 
+Every published port is bound to `127.0.0.1`, so none of these is reachable from another machine. Redis, Kafka and the internal services have no host port at all.
+
 [DEMO.md](DEMO.md) is a 5–10 minute walkthrough of the whole system, from registration to killing the Postgres leader, with a `curl` fallback for every step.
 
 ## Tests
@@ -371,6 +380,9 @@ DATABASE_URL="postgres://neobank:neobank_dev_password@localhost:5432/neobank?ssl
 
 # Frontend: unit tests, lint, type check and production build
 cd frontend && npm test && npm run lint && npm run build
+
+# The failover test and `lt setup` call ledger-svc directly and need the internal token
+export INTERNAL_SERVICE_TOKEN="<value from .env>"
 
 # Failover: kills a Postgres container, so it only runs when asked
 FAILOVER_TEST=1 go test ./infra/failover/... -v -count=1 -timeout 15m
@@ -412,12 +424,12 @@ These are choices, not unfinished work. The reasoning for each is in [spec.md �
 - **The bank code is fictional.** IBANs pass the ISO 7064 check but use `ZZZZ`, so generated details never point at a real institution.
 - **No recipient name on confirmation.** Registration collects no name, and a name lookup would turn IBAN resolve into an enumeration oracle.
 - **No KYC.** Email verification proves mailbox ownership, not identity.
-- **The refresh token is kept in `localStorage`.** An httpOnly cookie is the correct fix and needs a change to the token contract. The access token stays in memory.
+- **Refresh is protected by `SameSite=Strict`, not a CSRF token.** The refresh token lives in an HttpOnly cookie no script can read, and the access token stays in memory. Browsers that ignore `SameSite` would need an explicit CSRF token on `/auth/refresh` and `/auth/logout`.
 - **Email is at-least-once.** An idempotency barrier makes duplicates rare; it cannot make them impossible.
 - **Fraud checks fail closed.** While fraud-svc is down, transfers wait in `pending` instead of skipping the check.
 - **A hot account tops out at 31.5 transfers/s.** That is the price of the row lock that prevents overdrafts.
-- **Services trust each other.** Internal gRPC has no mTLS or shared secret.
-- **Dev credentials live in `docker-compose.yml`.** Only the Stripe keys are real secrets, and they stay in the gitignored `.env`.
+- **Internal calls share one token.** Every gRPC call and accounts-svc's ops routes require `INTERNAL_SERVICE_TOKEN`, and gRPC reflection is off unless `GRPC_REFLECTION=true`. The token proves a caller was given the secret, not which service it is; per-service identity needs mTLS.
+- **Dev credentials live in `docker-compose.yml`.** The Postgres and MinIO passwords are public, so their ports are bound to `127.0.0.1` only. Redis and Kafka have no authentication and no host port: they are reachable from the compose network alone.
 - **etcd is a single node.** Production needs three or five.
 - **Tracing samples 100%.** Fine locally; at load-test volume Jaeger's in-memory store ran out of memory first.
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/mail"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,6 +46,7 @@ func verifyEmailHandler(pool *pgxpool.Pool) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
+		req.Email = normalizeEmail(req.Email)
 
 		ctx := r.Context()
 		outcome, _, attemptsRemaining, err := verifyEmailCode(ctx, pool, req.Email, req.Code)
@@ -64,9 +64,10 @@ func verifyEmailHandler(pool *pgxpool.Pool) http.HandlerFunc {
 			// to do here but report success.
 			w.WriteHeader(http.StatusOK)
 			json.NewEncoder(w).Encode(map[string]string{"status": "active"})
-		case verifyUserNotFound:
-			writeJSONError(w, http.StatusBadRequest, "user_not_found")
-		case verifyNoActiveCode:
+		case verifyUserNotFound, verifyNoActiveCode:
+			// Merged: "no such user" used to be its own error, which made
+			// this endpoint an oracle for which emails are registered.
+			// Either way there is no code to redeem for this address.
 			writeJSONError(w, http.StatusBadRequest, "no_active_verification_code")
 		case verifyCodeExpired:
 			writeJSONError(w, http.StatusBadRequest, "verification_code_expired")
@@ -196,7 +197,7 @@ const (
 	resendNotPending
 )
 
-func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string) http.HandlerFunc {
+func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string, limits codeLimits) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -207,7 +208,8 @@ func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, 
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
-		if _, err := mail.ParseAddress(req.Email); err != nil {
+		req.Email = normalizeEmail(req.Email)
+		if !validEmail(req.Email) {
 			writeJSONError(w, http.StatusBadRequest, "invalid_email")
 			return
 		}
@@ -223,6 +225,16 @@ func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, 
 			writeJSONError(w, http.StatusTooManyRequests, "verification_code_cooldown")
 			return
 		}
+		// Shares the email_verify budget with /register (code_limit.go).
+		withinBudget, err := takeCodeIssue(ctx, rdb, "email_verify", req.Email, limits.verifyPerDay)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if !withinBudget {
+			writeJSONError(w, http.StatusTooManyRequests, "verification_code_daily_limit")
+			return
+		}
 
 		code, err := generateCode()
 		if err != nil {
@@ -235,18 +247,15 @@ func resendVerificationHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, 
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
-		switch outcome {
-		case resendUserNotFound:
-			writeJSONError(w, http.StatusBadRequest, "user_not_found")
-			return
-		case resendNotPending:
-			writeJSONError(w, http.StatusBadRequest, "email_already_verified")
-			return
-		}
-
-		if err := sendVerificationEmail(smtpAddr, smtpFrom, req.Email, code); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "verification_email_send_failed")
-			return
+		// Unknown and already-verified addresses get the same 200 as a
+		// pending one, just without an email: user_not_found and
+		// email_already_verified used to tell anyone whether an address
+		// was registered. The send runs in the background so the response
+		// time does not give the answer away instead.
+		if outcome == resendOK {
+			sendInBackground("verification email", func() error {
+				return sendVerificationEmail(smtpAddr, smtpFrom, req.Email, code)
+			})
 		}
 
 		w.WriteHeader(http.StatusOK)

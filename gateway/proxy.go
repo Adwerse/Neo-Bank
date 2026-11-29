@@ -14,14 +14,26 @@ type route struct {
 	addr   string
 }
 
+// routes lists the services whose whole subtree is client-facing, so the
+// prefix can be proxied wholesale. accounts-svc is deliberately absent: its
+// mux also carries ops routes (GET /{id}, PATCH /{id}/status) that no
+// client may reach, so newHandler forwards an explicit allowlist of its
+// paths instead. fraud-svc and notifications-svc are absent because they
+// have no client API at all — proxying them only exposed internals.
 func routes() []route {
 	return []route{
 		{"/auth", envOr("AUTH_SVC_ADDR", "auth-svc:8081")},
-		{"/accounts", envOr("ACCOUNTS_SVC_ADDR", "accounts-svc:8082")},
 		{"/transfers", envOr("TRANSFERS_SVC_ADDR", "transfers-svc:8084")},
-		{"/fraud", envOr("FRAUD_SVC_ADDR", "fraud-svc:8085")},
-		{"/notifications", envOr("NOTIFICATIONS_SVC_ADDR", "notifications-svc:8086")},
 	}
+}
+
+// accountsClientRoutes are the only accounts-svc paths a client can reach
+// through the gateway, as "/accounts" + path. Anything else under
+// /accounts/ is answered with 404 by the gateway itself and never
+// forwarded — see newHandler.
+var accountsClientRoutes = []string{
+	"GET /accounts/me",
+	"GET /accounts/me/balance-history",
 }
 
 func envOr(key, fallback string) string {
@@ -50,6 +62,7 @@ func envOr(key, fallback string) string {
 func tracedReverseProxy(target *url.URL) *httputil.ReverseProxy {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = tracing.Transport(nil)
+	proxy.ErrorHandler = proxyErrorHandler
 	return proxy
 }
 

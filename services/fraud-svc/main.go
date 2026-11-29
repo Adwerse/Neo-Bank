@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/reflection"
 
 	"neobank/pkg/pgha"
+	"neobank/pkg/svcauth"
 	"neobank/pkg/tracing"
 	fraudv1 "neobank/proto/gen/go/fraud/v1"
 )
@@ -37,6 +38,10 @@ func main() {
 	// failure is logged rather than fatal: observability going down must
 	// not take the service with it — the global provider simply stays the
 	// API's no-op and everything else behaves identically.
+	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("fraud-svc: %v", err)
+	}
 	shutdownTracing, err := tracing.Init(context.Background(), "fraud-svc")
 	if err != nil {
 		log.Printf("fraud-svc: tracing disabled: %v", err)
@@ -89,14 +94,16 @@ func main() {
 	// the caller's trace (the context travels in gRPC metadata), which is
 	// what puts this service under transfers-svc in the same trace rather
 	// than in a trace of its own.
-	grpcServer := grpc.NewServer(tracing.GRPCServerOption())
+	grpcServer := grpc.NewServer(append([]grpc.ServerOption{tracing.GRPCServerOption()}, svcauth.ServerOptions(internalToken)...)...)
 	fraudv1.RegisterFraudServiceServer(grpcServer, &fraudServer{pool: pool})
 
 	grpcHealthServer := health.NewServer()
 	grpcHealthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(grpcServer, grpcHealthServer)
 
-	reflection.Register(grpcServer)
+	if svcauth.ReflectionEnabled() {
+		reflection.Register(grpcServer)
+	}
 
 	go func() {
 		log.Printf("fraud-svc listening on :%s (gRPC)", grpcPort)

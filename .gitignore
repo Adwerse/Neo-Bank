@@ -4,8 +4,8 @@
 *.exe
 /services/*/server
 
-# Local secrets (real third-party credentials, e.g. STRIPE_SECRET_KEY —
-# never commit these; see .env.example and README "Stripe-funded deposits"
-# for why this is treated differently from JWT_SECRET's harmless
-# hardcoded dev value in docker-compose.yml).
+# Local secrets: the JWT signing key, INTERNAL_SERVICE_TOKEN and the Stripe
+# keys. Never commit these; see .env.example. (A JWT secret used to live
+# in docker-compose.yml as a "harmless dev value" — it was not harmless:
+# anyone could sign a token for any user with it.)
 .env

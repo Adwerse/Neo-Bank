@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"neobank/pkg/svcauth"
 	ledgerv1 "neobank/proto/gen/go/ledger/v1"
 )
 
@@ -62,6 +63,7 @@ func runSetup(ctx context.Context, args []string) error {
 	gatewayForK6 := fs.String("gateway-in-network", "http://gateway:8080", "gateway base URL as seen from the k6 container; recorded in fixtures.json")
 	mailpit := fs.String("mailpit", "http://localhost:8025", "Mailpit base URL, used to read verification codes")
 	ledgerAddr := fs.String("ledger", "localhost:8083", "ledger-svc gRPC address, used for funding")
+	internalToken := fs.String("internal-token", envOr("INTERNAL_SERVICE_TOKEN", ""), "internal service token ledger-svc requires on every RPC; defaults to $INTERNAL_SERVICE_TOKEN")
 	databaseURL := fs.String("database-url", envOr("DATABASE_URL", defaultDatabaseURL), "Postgres URL of the current leader")
 	prefix := fs.String("prefix", "lt", "run prefix; namespaces user emails and, via k6, idempotency keys")
 	out := fs.String("out", "loadtest/fixtures/fixtures.json", "where to write fixtures.json")
@@ -77,6 +79,11 @@ func runSetup(ctx context.Context, args []string) error {
 
 	if *refresh {
 		return refreshTokens(ctx, client, *gateway, *out)
+	}
+	// Checked before provisioning, not at funding time, so a missing token
+	// fails in a second instead of after registering every user.
+	if err := svcauth.ValidateToken(*internalToken); err != nil {
+		return fmt.Errorf("-internal-token: %w", err)
 	}
 
 	// Provisioning goes through the real public API — register, verify,
@@ -113,7 +120,7 @@ func runSetup(ctx context.Context, args []string) error {
 	}
 	log.Printf("setup: %d users ready", len(provisioned))
 
-	if err := fundAccounts(ctx, *databaseURL, *ledgerAddr, provisioned, *fund); err != nil {
+	if err := fundAccounts(ctx, *databaseURL, *ledgerAddr, *internalToken, provisioned, *fund); err != nil {
 		return err
 	}
 
@@ -208,15 +215,31 @@ func refreshTokens(ctx context.Context, client *http.Client, gateway, path strin
 // Nothing about "the user is verified" implies "the account exists yet", so
 // setup polls instead of assuming.
 func provisionUser(ctx context.Context, client *http.Client, gateway, mailpit, email string) (FixtureUser, error) {
-	status, _, err := postJSON(ctx, client, gateway+"/auth/register", "", map[string]string{
-		"email": email, "password": loadTestPassword,
-	})
-	if err != nil {
-		return FixtureUser{}, fmt.Errorf("register: %w", err)
+	login := func() (int, []byte, error) {
+		return postJSON(ctx, client, gateway+"/auth/login", "", map[string]string{
+			"email": email, "password": loadTestPassword,
+		})
 	}
-	switch status {
-	case http.StatusCreated:
-		// A fresh registration: the code is in Mailpit, verify it.
+
+	// Log in first. A user that is already active from an earlier setup
+	// run is what makes `lt setup` cheap to re-run between profiles: the
+	// users and their accounts persist, only the tokens are reissued.
+	// /register cannot be asked instead — it answers 201 for an existing
+	// address too, so that it does not reveal who has an account.
+	lstatus, lbody, err := login()
+	if err != nil {
+		return FixtureUser{}, fmt.Errorf("login: %w", err)
+	}
+	if lstatus != http.StatusOK {
+		status, _, err := postJSON(ctx, client, gateway+"/auth/register", "", map[string]string{
+			"email": email, "password": loadTestPassword,
+		})
+		if err != nil {
+			return FixtureUser{}, fmt.Errorf("register: %w", err)
+		}
+		if status != http.StatusCreated {
+			return FixtureUser{}, fmt.Errorf("register: unexpected status %d", status)
+		}
 		code, err := waitForVerificationCode(ctx, client, mailpit, email)
 		if err != nil {
 			return FixtureUser{}, err
@@ -230,19 +253,9 @@ func provisionUser(ctx context.Context, client *http.Client, gateway, mailpit, e
 		if vstatus != http.StatusOK {
 			return FixtureUser{}, fmt.Errorf("verify-email: status %d: %s", vstatus, vbody)
 		}
-	case http.StatusConflict:
-		// Already active from an earlier setup run. This is what makes
-		// `lt setup` cheap to re-run between profiles: the users and their
-		// accounts persist, only the tokens are reissued below.
-	default:
-		return FixtureUser{}, fmt.Errorf("register: unexpected status %d", status)
-	}
-
-	lstatus, lbody, err := postJSON(ctx, client, gateway+"/auth/login", "", map[string]string{
-		"email": email, "password": loadTestPassword,
-	})
-	if err != nil {
-		return FixtureUser{}, fmt.Errorf("login: %w", err)
+		if lstatus, lbody, err = login(); err != nil {
+			return FixtureUser{}, fmt.Errorf("login: %w", err)
+		}
 	}
 	if lstatus != http.StatusOK {
 		return FixtureUser{}, fmt.Errorf("login: status %d: %s", lstatus, lbody)
@@ -389,8 +402,8 @@ func latestVerificationCode(ctx context.Context, client *http.Client, mailpit, e
 // moved during the run": every entry the load test produces is tagged with
 // its transfer's id (see transfers-svc's settleTransfer), and every entry
 // setup produces is not.
-func fundAccounts(ctx context.Context, databaseURL, ledgerAddr string, users []FixtureUser, target int64) error {
-	conn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+func fundAccounts(ctx context.Context, databaseURL, ledgerAddr, internalToken string, users []FixtureUser, target int64) error {
+	conn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), svcauth.DialOption(internalToken))
 	if err != nil {
 		return fmt.Errorf("create ledger gRPC client for %s: %w", ledgerAddr, err)
 	}

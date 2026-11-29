@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"log"
 	"net/http"
 	"os"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+
+	"neobank/pkg/authn"
 )
 
 const (
@@ -111,7 +114,7 @@ func (r *wsRegistry) send(ctx context.Context, userID string, msg any) {
 // across every upgraded connection.
 type wsServer struct {
 	shutdownCtx     context.Context
-	secret          string
+	publicKey       ed25519.PublicKey
 	registry        *wsRegistry
 	authTimeout     time.Duration
 	heartbeat       time.Duration
@@ -119,10 +122,10 @@ type wsServer struct {
 	maxConnsPerUser int
 }
 
-func newWSServer(ctx context.Context, secret string) *wsServer {
+func newWSServer(ctx context.Context, publicKey ed25519.PublicKey) *wsServer {
 	return &wsServer{
 		shutdownCtx:     ctx,
-		secret:          secret,
+		publicKey:       publicKey,
 		registry:        newWSRegistry(),
 		authTimeout:     envDurationOr("WS_AUTH_TIMEOUT", defaultWSAuthTimeout),
 		heartbeat:       envDurationOr("WS_HEARTBEAT_INTERVAL", defaultWSHeartbeatInterval),
@@ -161,7 +164,7 @@ func (s *wsServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		log.Printf("gateway: ws closed — first message was not an auth message")
 		return
 	}
-	claims, err := parseAccessToken(msg.Token, s.secret)
+	claims, err := authn.Verify(msg.Token, s.publicKey)
 	if err != nil {
 		conn.Close(websocket.StatusPolicyViolation, "invalid_token")
 		log.Printf("gateway: ws closed — auth failed: %v", err)

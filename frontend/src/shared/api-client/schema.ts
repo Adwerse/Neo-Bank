@@ -13,7 +13,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Register a new user; sends an email verification code. */
+        /**
+         * Register a new user; sends an email verification code.
+         * @description The response does not reveal whether the email is already registered. A new or still-pending address is sent a verification code; an address that already has an account gets the same 201 and an email telling the owner so, instead of a code.
+         */
         post: operations["registerUser"];
         delete?: never;
         options?: never;
@@ -64,7 +67,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange credentials for an access/refresh token pair. */
+        /** Exchange credentials for an access token. The refresh token is set as the HttpOnly cookie neobank_refresh (SameSite=Strict) and never appears in a response body. */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -81,7 +84,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange a refresh token for a new access/refresh pair. Refresh tokens are single-use — rotated on every call, the old one is invalidated the instant this succeeds. */
+        /** Redeem the refresh token from the neobank_refresh cookie for a new access token. No request body. Refresh tokens are single-use: a rotated one comes back in Set-Cookie, and the old one is invalid the instant this succeeds. */
         post: operations["refreshToken"];
         delete?: never;
         options?: never;
@@ -98,7 +101,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Invalidate a refresh token. Requires a valid access token. */
+        /** Revoke the refresh token in the neobank_refresh cookie and clear the cookie. No request body. Requires a valid access token. */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -236,7 +239,7 @@ export interface paths {
         /** The caller's own transfer history (sent and received), newest first. */
         get: operations["listTransfers"];
         put?: never;
-        /** Create a transfer from the caller's own account to a recipient identified by IBAN. sender_account_id is never taken from the request body — it's derived from the bearer token. Only transfers within this bank are supported (no SEPA/inter-bank rail) — a structurally valid IBAN for a different institution is rejected with 400, distinctly from a malformed IBAN or an unknown recipient within this bank. */
+        /** Create a transfer from the caller's own account to a recipient identified by IBAN. The sender is never taken from the request body — it's derived from the bearer token. Only transfers within this bank are supported (no SEPA/inter-bank rail) — a structurally valid IBAN for a different institution is rejected with 400, distinctly from a malformed IBAN or an unknown recipient within this bank. */
         post: operations["createTransfer"];
         delete?: never;
         options?: never;
@@ -324,14 +327,9 @@ export interface components {
             email: string;
             password: string;
         };
-        TokenPair: {
-            /** @description JWT, 15 minute TTL. */
+        AccessToken: {
+            /** @description EdDSA-signed JWT, 15 minute TTL. Its refresh token (opaque, single-use, 7 day TTL) is only ever in the HttpOnly neobank_refresh cookie. */
             access_token: string;
-            /** @description Opaque, single-use, 7 day TTL. Rotated on every /auth/refresh call — the previous value stops working the instant a new one is issued. */
-            refresh_token: string;
-        };
-        RefreshRequest: {
-            refresh_token: string;
         };
         ResetPasswordRequest: {
             /** Format: email */
@@ -425,10 +423,6 @@ export interface components {
             /** Format: uuid */
             id: string;
             idempotency_key: string;
-            /** Format: uuid */
-            sender_account_id: string;
-            /** Format: uuid */
-            recipient_account_id: string;
             /** Format: int64 */
             amount: number;
             /** @enum {string} */
@@ -536,7 +530,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Rate-limited; wait before retrying. */
+        /** @description Rate-limited; wait before retrying. On the code-issuing endpoints (/auth/register, /auth/resend-verification, /auth/forgot-password) the error is verification_code_cooldown (one code per email per minute) or, for register and resend, verification_code_daily_limit (VERIFY_CODES_PER_DAY codes per email per day, default 10). /auth/forgot-password never reports the daily limit: past it, it returns its usual 200 without sending a code. */
         TooManyRequests: {
             headers: {
                 [name: string]: unknown;
@@ -575,7 +569,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Registration accepted, pending email verification. */
+            /** @description Registration accepted — also returned for an email that already has an account (see description). */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -585,15 +579,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description Email already registered to an active or suspended user. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
+            429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -619,7 +605,7 @@ export interface operations {
                     "application/json": components["schemas"]["StatusResponse"];
                 };
             };
-            /** @description Invalid body, unknown user, no active code, expired code, too many failed attempts, or wrong code — all reported the same way to keep this response uniform. */
+            /** @description Invalid body, no active code, expired code, too many failed attempts, or wrong code. An unknown email is reported exactly like "no active code" (no_active_verification_code), so this endpoint does not reveal which emails are registered. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -644,7 +630,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A new code was sent. */
+            /** @description Accepted. A new code is emailed only if the address is awaiting verification; unknown and already-verified addresses get the same response and no email. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -671,13 +657,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Authenticated. */
+            /** @description Authenticated; Set-Cookie carries the refresh token. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TokenPair"];
+                    "application/json": components["schemas"]["AccessToken"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -699,7 +685,27 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description too_many_login_attempts — too many failed logins for this email or from this IP within the window (services/auth-svc/login_limit.go). Retry-After says when to try again. Refused even when the password is right, until the window ends. */
+            429: {
+                headers: {
+                    /** @description Seconds until the limit resets. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             500: components["responses"]["InternalError"];
+            /** @description server_busy — no password-hashing slot was free in time; retry shortly. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     refreshToken: {
@@ -709,23 +715,18 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RefreshRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description New token pair issued. */
+            /** @description New access token issued; Set-Cookie carries the rotated refresh token. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TokenPair"];
+                    "application/json": components["schemas"]["AccessToken"];
                 };
             };
-            400: components["responses"]["BadRequest"];
-            /** @description Refresh token is invalid, expired, already used, or the account is no longer active. */
+            /** @description No refresh cookie, or its token is invalid, expired, already used, or the account is no longer active. The cookie is cleared. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -744,13 +745,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RefreshRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Logged out. Returned even if the refresh token was already invalid or missing — logout is deliberately lenient. */
+            /** @description Logged out. Returned even if the refresh cookie was already invalid or missing — logout is deliberately lenient. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -759,7 +756,6 @@ export interface operations {
                     "application/json": components["schemas"]["StatusResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             500: components["responses"]["InternalError"];
         };

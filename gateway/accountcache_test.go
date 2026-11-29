@@ -7,10 +7,14 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"neobank/pkg/svcauth"
 )
 
+const testInternalToken = "test-internal-token-0123456789abcdef"
+
 func TestAccountCache_SetThenGet_ReturnsWithinTTL(t *testing.T) {
-	c := newAccountCache(time.Hour, "unused:0")
+	c := newAccountCache(time.Hour, "unused:0", testInternalToken)
 	c.set("acct-1", "user-1")
 
 	got, ok := c.get("acct-1")
@@ -23,7 +27,7 @@ func TestAccountCache_SetThenGet_ReturnsWithinTTL(t *testing.T) {
 }
 
 func TestAccountCache_ExpiresAfterTTL(t *testing.T) {
-	c := newAccountCache(50*time.Millisecond, "unused:0")
+	c := newAccountCache(50*time.Millisecond, "unused:0", testInternalToken)
 	c.set("acct-1", "user-1")
 
 	time.Sleep(150 * time.Millisecond)
@@ -34,7 +38,7 @@ func TestAccountCache_ExpiresAfterTTL(t *testing.T) {
 }
 
 func TestAccountCache_Get_MissForUnknownAccount(t *testing.T) {
-	c := newAccountCache(time.Hour, "unused:0")
+	c := newAccountCache(time.Hour, "unused:0", testInternalToken)
 	if _, ok := c.get("never-set"); ok {
 		t.Error("expected a miss for an account that was never set")
 	}
@@ -48,12 +52,15 @@ func TestAccountCache_ResolveFallsBackToHTTPOnMiss(t *testing.T) {
 	var requests int
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
+		if got := r.Header.Get(svcauth.HTTPHeader); got != testInternalToken {
+			t.Errorf("accounts-svc saw %s %q, want the internal token", svcauth.HTTPHeader, got)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"user_id": "user-42"})
 	}))
 	t.Cleanup(backend.Close)
 
-	c := newAccountCache(time.Hour, backend.Listener.Addr().String())
+	c := newAccountCache(time.Hour, backend.Listener.Addr().String(), testInternalToken)
 
 	got, ok := c.resolve(context.Background(), "acct-1")
 	if !ok {
@@ -81,7 +88,7 @@ func TestAccountCache_Resolve_NotFoundReturnsNotOK(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 
-	c := newAccountCache(time.Hour, backend.Listener.Addr().String())
+	c := newAccountCache(time.Hour, backend.Listener.Addr().String(), testInternalToken)
 
 	_, ok := c.resolve(context.Background(), "acct-missing")
 	if ok {
@@ -96,7 +103,7 @@ func TestAccountCache_Resolve_MalformedJSONReturnsNotOK(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 
-	c := newAccountCache(time.Hour, backend.Listener.Addr().String())
+	c := newAccountCache(time.Hour, backend.Listener.Addr().String(), testInternalToken)
 
 	_, ok := c.resolve(context.Background(), "acct-1")
 	if ok {

@@ -16,8 +16,10 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
 
+	"neobank/pkg/authn"
 	"neobank/pkg/outbox"
 	"neobank/pkg/pgha"
+	"neobank/pkg/svcauth"
 	"neobank/pkg/tracing"
 	accountsv1 "neobank/proto/gen/go/accounts/v1"
 	ledgerv1 "neobank/proto/gen/go/ledger/v1"
@@ -102,6 +104,16 @@ func main() {
 	// failure is logged rather than fatal: observability going down must
 	// not take the service with it — the global provider simply stays the
 	// API's no-op and everything else behaves identically.
+	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("accounts-svc: %v", err)
+	}
+	// Public half of auth-svc's signing key: this service verifies every
+	// user request's access token itself rather than trusting X-User-Id.
+	jwtPublicKey, err := authn.PublicKeyFromEnv()
+	if err != nil {
+		log.Fatalf("accounts-svc: %v", err)
+	}
 	shutdownTracing, err := tracing.Init(context.Background(), "accounts-svc")
 	if err != nil {
 		log.Printf("accounts-svc: tracing disabled: %v", err)
@@ -161,7 +173,7 @@ func main() {
 	// Postgres and Kafka clients above tolerate a not-yet-ready dependency at
 	// startup. ledger-svc speaks plaintext gRPC inside the cluster (no TLS),
 	// same as its own server setup.
-	ledgerConn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption())
+	ledgerConn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption(), svcauth.DialOption(internalToken))
 	if err != nil {
 		log.Fatalf("accounts-svc: failed to create ledger gRPC client for %s: %v", ledgerAddr, err)
 	}
@@ -191,7 +203,7 @@ func main() {
 	// the caller's trace (the context travels in gRPC metadata), which is
 	// what puts this service under transfers-svc in the same trace rather
 	// than in a trace of its own.
-	grpcServer := grpc.NewServer(tracing.GRPCServerOption())
+	grpcServer := grpc.NewServer(append([]grpc.ServerOption{tracing.GRPCServerOption()}, svcauth.ServerOptions(internalToken)...)...)
 	accountsv1.RegisterAccountsServiceServer(grpcServer, &accountsServer{
 		pool:              pool,
 		bankCode:          bankCode,
@@ -203,7 +215,9 @@ func main() {
 	grpcHealthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(grpcServer, grpcHealthServer)
 
-	reflection.Register(grpcServer)
+	if svcauth.ReflectionEnabled() {
+		reflection.Register(grpcServer)
+	}
 
 	go func() {
 		log.Printf("accounts-svc listening on :%s (gRPC)", grpcPort)
@@ -241,10 +255,18 @@ func main() {
 	// proxy strips the "/accounts" prefix before forwarding here (see
 	// gateway/proxy.go's newProxy/StripPrefix), so these routes must not
 	// repeat it themselves.
-	http.HandleFunc("GET /me", meAccountHandler(pool, ledgerClient))
-	http.HandleFunc("GET /me/balance-history", balanceHistoryHandler(pool, ledgerClient))
-	http.HandleFunc("GET /{id}", getAccountHandler(pool))
-	http.HandleFunc("PATCH /{id}/status", updateAccountStatusHandler(pool))
+	//
+	// User routes verify the access token here too (authn.RequireUser): the
+	// user id comes from a token signed by auth-svc, never from a header a
+	// caller could set.
+	http.Handle("GET /me", authn.RequireUser(jwtPublicKey, meAccountHandler(pool, ledgerClient)))
+	http.Handle("GET /me/balance-history", authn.RequireUser(jwtPublicKey, balanceHistoryHandler(pool, ledgerClient)))
+	// Ops routes: never reachable through the gateway (which proxies only
+	// /me and /me/balance-history), and gated on the internal service
+	// token so that reaching this port directly is not enough either. The
+	// gateway's account cache is the one internal caller of GET /{id}.
+	http.Handle("GET /{id}", svcauth.RequireHTTP(internalToken, getAccountHandler(pool)))
+	http.Handle("PATCH /{id}/status", svcauth.RequireHTTP(internalToken, updateAccountStatusHandler(pool)))
 
 	log.Printf("accounts-svc listening on :%s", port)
 	// http.DefaultServeMux named explicitly rather than passing nil:

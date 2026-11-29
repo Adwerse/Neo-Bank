@@ -12,8 +12,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"neobank/pkg/authn"
 	"neobank/pkg/outbox"
 	"neobank/pkg/pgha"
+	"neobank/pkg/svcauth"
 	"neobank/pkg/tracing"
 	accountsv1 "neobank/proto/gen/go/accounts/v1"
 	fraudv1 "neobank/proto/gen/go/fraud/v1"
@@ -113,6 +115,16 @@ func main() {
 	// failure is logged rather than fatal: observability going down must
 	// not take the service with it — the global provider simply stays the
 	// API's no-op and everything else behaves identically.
+	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("transfers-svc: %v", err)
+	}
+	// Public half of auth-svc's signing key: this service verifies every
+	// user request's access token itself rather than trusting X-User-Id.
+	jwtPublicKey, err := authn.PublicKeyFromEnv()
+	if err != nil {
+		log.Fatalf("transfers-svc: %v", err)
+	}
 	shutdownTracing, err := tracing.Init(context.Background(), "transfers-svc")
 	if err != nil {
 		log.Printf("transfers-svc: tracing disabled: %v", err)
@@ -185,7 +197,7 @@ func main() {
 	// accounts-svc's own ledger client tolerates a not-yet-ready dependency
 	// at startup. accounts-svc speaks plaintext gRPC inside the cluster (no
 	// TLS), same as its own server setup.
-	accountsConn, err := grpc.NewClient(accountsAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption())
+	accountsConn, err := grpc.NewClient(accountsAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption(), svcauth.DialOption(internalToken))
 	if err != nil {
 		log.Fatalf("transfers-svc: failed to create accounts gRPC client for %s: %v", accountsAddr, err)
 	}
@@ -193,7 +205,7 @@ func main() {
 	accountsClient := accountsv1.NewAccountsServiceClient(accountsConn)
 
 	// Same lazy-dial reasoning as accountsConn above.
-	fraudConn, err := grpc.NewClient(fraudAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption())
+	fraudConn, err := grpc.NewClient(fraudAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption(), svcauth.DialOption(internalToken))
 	if err != nil {
 		log.Fatalf("transfers-svc: failed to create fraud gRPC client for %s: %v", fraudAddr, err)
 	}
@@ -201,7 +213,7 @@ func main() {
 	fraudClient := fraudv1.NewFraudServiceClient(fraudConn)
 
 	// Same lazy-dial reasoning as accountsConn above.
-	ledgerConn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption())
+	ledgerConn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()), tracing.GRPCClientOption(), svcauth.DialOption(internalToken))
 	if err != nil {
 		log.Fatalf("transfers-svc: failed to create ledger gRPC client for %s: %v", ledgerAddr, err)
 	}
@@ -248,12 +260,18 @@ func main() {
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "transfers-svc"})
 	})
 
-	mux.HandleFunc("POST /", createTransferHandler(pool, accountsClient, fraudClient, ledgerClient))
-	mux.HandleFunc("GET /", listTransfersHandler(pool, readPool, accountsClient))
-	mux.HandleFunc("POST /deposits", createDepositHandler(pool, accountsClient, stripeClient.V1PaymentIntents))
-	mux.HandleFunc("GET /deposits/{id}", getDepositHandler(pool, accountsClient))
+	// Every user route verifies the access token itself (authn.RequireUser),
+	// so the sender of a transfer is whoever auth-svc signed a token for —
+	// not whoever a caller names in X-User-Id. The Stripe webhook is the
+	// exception: Stripe has no user token, and its own signature check
+	// (webhook.go) is its authentication.
+	user := func(h http.Handler) http.Handler { return authn.RequireUser(jwtPublicKey, h) }
+	mux.Handle("POST /", user(createTransferHandler(pool, accountsClient, fraudClient, ledgerClient)))
+	mux.Handle("GET /", user(listTransfersHandler(pool, readPool, accountsClient)))
+	mux.Handle("POST /deposits", user(createDepositHandler(pool, accountsClient, stripeClient.V1PaymentIntents)))
+	mux.Handle("GET /deposits/{id}", user(getDepositHandler(pool, accountsClient)))
 	mux.HandleFunc("POST /webhooks/stripe", stripeWebhookHandler(pool, ledgerClient, stripeWebhookSecret))
-	mux.HandleFunc("POST /withdrawals", createWithdrawalHandler(pool, accountsClient, ledgerClient))
+	mux.Handle("POST /withdrawals", user(createWithdrawalHandler(pool, accountsClient, ledgerClient)))
 
 	log.Printf("transfers-svc listening on :%s", port)
 	if err := http.ListenAndServe(":"+port, tracing.Handler(mux, "transfers-svc")); err != nil {

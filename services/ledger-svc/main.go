@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"neobank/pkg/pgha"
+	"neobank/pkg/svcauth"
 	"neobank/pkg/tracing"
 	ledgerv1 "neobank/proto/gen/go/ledger/v1"
 
@@ -27,6 +28,10 @@ func main() {
 	// failure is logged rather than fatal: observability going down must
 	// not take the service with it — the global provider simply stays the
 	// API's no-op and everything else behaves identically.
+	internalToken, err := svcauth.TokenFromEnv()
+	if err != nil {
+		log.Fatalf("ledger-svc: %v", err)
+	}
 	shutdownTracing, err := tracing.Init(context.Background(), "ledger-svc")
 	if err != nil {
 		log.Printf("ledger-svc: tracing disabled: %v", err)
@@ -80,18 +85,18 @@ func main() {
 	// the caller's trace (the context travels in gRPC metadata), which is
 	// what puts this service under transfers-svc in the same trace rather
 	// than in a trace of its own.
-	grpcServer := grpc.NewServer(tracing.GRPCServerOption())
+	grpcServer := grpc.NewServer(append([]grpc.ServerOption{tracing.GRPCServerOption()}, svcauth.ServerOptions(internalToken)...)...)
 	ledgerv1.RegisterLedgerServiceServer(grpcServer, &ledgerServer{pool: pool})
 
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(grpcServer, healthServer)
 
-	// Reflection lets grpcurl (and similar tools) list/describe/call RPCs
-	// without needing the .proto files on hand — this is an internal-only
-	// service (no gateway route, no client-facing use), so the usual
-	// tradeoff against exposing reflection publicly doesn't apply here.
-	reflection.Register(grpcServer)
+	// Reflection hands any caller a map of every RPC, so it is opt-in
+	// (GRPC_REFLECTION=true) for grpcurl debugging — never on by default.
+	if svcauth.ReflectionEnabled() {
+		reflection.Register(grpcServer)
+	}
 
 	log.Printf("ledger-svc listening on :%s (gRPC)", port)
 	if err := grpcServer.Serve(lis); err != nil {

@@ -32,8 +32,7 @@ type wsAckMessage struct {
 func TestWSHandler_NoAuthMessage_ClosesAfterTimeout(t *testing.T) {
 	t.Setenv("WS_AUTH_TIMEOUT", "100ms")
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	conn := dialWS(t, gw)
@@ -56,8 +55,7 @@ func TestWSHandler_NoAuthMessage_ClosesAfterTimeout(t *testing.T) {
 func TestWSHandler_InvalidToken_ClosesImmediately(t *testing.T) {
 	t.Setenv("WS_AUTH_TIMEOUT", "2s") // long enough that only the bad token can cause the close
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	conn := dialWS(t, gw)
@@ -84,15 +82,14 @@ func TestWSHandler_ValidToken_StaysOpenAndAcks(t *testing.T) {
 	t.Setenv("WS_HEARTBEAT_INTERVAL", "50ms")
 	t.Setenv("WS_PING_TIMEOUT", "500ms")
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
 	conn := dialWS(t, gw)
 
 	writeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	token := signedTestJWT(t, secret, "user-123")
+	token := signedTestJWT(t, "user-123")
 	if err := wsjson.Write(writeCtx, conn, wsAuthMessage{Type: "auth", Token: token}); err != nil {
 		t.Fatalf("write auth message: %v", err)
 	}
@@ -135,11 +132,10 @@ func TestWSHandler_SixthConnectionRejected(t *testing.T) {
 	t.Setenv("WS_MAX_CONNS_PER_USER", "2")
 	t.Setenv("WS_AUTH_TIMEOUT", "2s")
 
-	const secret = "test-secret"
-	gw := httptest.NewServer(newTestHandler(secret))
+	gw := httptest.NewServer(newTestHandler())
 	t.Cleanup(gw.Close)
 
-	token := signedTestJWT(t, secret, "user-123")
+	token := signedTestJWT(t, "user-123")
 
 	authenticate := func(conn *websocket.Conn) {
 		t.Helper()
@@ -191,16 +187,15 @@ func TestWSHandler_SixthConnectionRejected(t *testing.T) {
 // call send() on — and push into it exactly the way kafka.go's
 // handleTransferMessage does.
 func TestWSRegistry_Send_DeliversOnlyToTargetUsersLocalConnections(t *testing.T) {
-	const secret = "test-secret"
-	ws := newWSServer(context.Background(), secret)
-	gw := httptest.NewServer(newHandler(secret, ws))
+	ws := newWSServer(context.Background(), testPublicKey)
+	gw := httptest.NewServer(newHandler(testPublicKey, ws))
 	t.Cleanup(gw.Close)
 
 	authenticate := func(conn *websocket.Conn, userID string) {
 		t.Helper()
 		writeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		token := signedTestJWT(t, secret, userID)
+		token := signedTestJWT(t, userID)
 		if err := wsjson.Write(writeCtx, conn, wsAuthMessage{Type: "auth", Token: token}); err != nil {
 			t.Fatalf("write auth message: %v", err)
 		}

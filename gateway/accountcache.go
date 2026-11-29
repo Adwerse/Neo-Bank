@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"neobank/pkg/svcauth"
 	"neobank/pkg/tracing"
 )
 
@@ -35,14 +36,19 @@ type accountCache struct {
 	entries      map[string]accountCacheEntry
 	ttl          time.Duration
 	accountsAddr string
-	httpClient   *http.Client
+	// internalToken authenticates the fallback lookup: GET /{id} is an
+	// ops route that accounts-svc only serves to callers holding
+	// INTERNAL_SERVICE_TOKEN.
+	internalToken string
+	httpClient    *http.Client
 }
 
-func newAccountCache(ttl time.Duration, accountsAddr string) *accountCache {
+func newAccountCache(ttl time.Duration, accountsAddr, internalToken string) *accountCache {
 	return &accountCache{
-		entries:      make(map[string]accountCacheEntry),
-		ttl:          ttl,
-		accountsAddr: accountsAddr,
+		entries:       make(map[string]accountCacheEntry),
+		ttl:           ttl,
+		accountsAddr:  accountsAddr,
+		internalToken: internalToken,
 		// Traced transport so a cache-miss lookup shows up as a child
 		// span of whatever triggered it, rather than as unexplained
 		// latency inside a Kafka consumer. Note this call originates from
@@ -76,11 +82,9 @@ func (c *accountCache) get(accountID string) (string, bool) {
 
 // resolve returns the user_id owning accountID, consulting the cache
 // first and falling back to a direct call to accounts-svc's GET /{id} on
-// a miss (populating the cache on success). That endpoint
-// (services/accounts-svc/http.go) performs no auth or ownership check at
-// all — same as every other internal service-to-service call in this
-// repo, none of which are authenticated. This reuses that existing gap
-// rather than introducing a new one.
+// a miss (populating the cache on success). That endpoint is not
+// reachable through the gateway's own routes and requires the internal
+// service token, which fetchFromAccountsSvc sends.
 func (c *accountCache) resolve(ctx context.Context, accountID string) (string, bool) {
 	if userID, ok := c.get(accountID); ok {
 		return userID, true
@@ -101,6 +105,7 @@ func (c *accountCache) fetchFromAccountsSvc(ctx context.Context, accountID strin
 		log.Printf("gateway: account lookup: build request for %s: %v", accountID, err)
 		return "", false
 	}
+	req.Header.Set(svcauth.HTTPHeader, c.internalToken)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

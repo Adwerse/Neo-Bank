@@ -107,10 +107,11 @@ function VerifyEmailForm({ email }: { email: string }) {
       setMustResend(false)
       setVerifyError(null)
     } catch (err) {
-      // A 429 here means a code is already on its way (client/server
+      // A cooldown 429 means a code is already on its way (client/server
       // cooldowns briefly disagreeing) — not worth alarming the user over,
-      // the button just stays locked for the rest of the countdown.
-      if (isApiError(err) && err.status !== 429) {
+      // the button just stays locked for the rest of the countdown. The
+      // daily limit is different: no code is coming, so say so.
+      if (isApiError(err) && (err.status !== 429 || err.message === 'verification_code_daily_limit')) {
         setResendError(errorMessage(err.message))
       }
     } finally {
@@ -122,7 +123,10 @@ function VerifyEmailForm({ email }: { email: string }) {
   return (
     <Card>
       <h1>Verify email</h1>
-      <p className={styles.hint}>We sent a 6-digit code to {email}</p>
+      <p className={styles.hint}>
+        We sent a 6-digit code to {email}. If this address already has an account, we emailed you about that
+        instead — sign in or reset your password.
+      </p>
       <form className={styles.form} onSubmit={handleSubmit(onSubmit)} noValidate>
         <div className={styles.field}>
           <label className={styles.label} htmlFor="code">

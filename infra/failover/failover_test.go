@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"neobank/pkg/pgha"
+	"neobank/pkg/svcauth"
 	ledgerv1 "neobank/proto/gen/go/ledger/v1"
 )
 
@@ -91,7 +92,13 @@ func newPool(t *testing.T, url string) *pgxpool.Pool {
 func newLedgerClient(t *testing.T) ledgerv1.LedgerServiceClient {
 	t.Helper()
 	addr := envOr("LEDGER_GRPC_ADDR", defaultLedgerAddr)
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// ledger-svc rejects RPCs without the internal service token: run this
+	// test with the same INTERNAL_SERVICE_TOKEN the stack was started with.
+	token, err := svcauth.TokenFromEnv()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()), svcauth.DialOption(token))
 	if err != nil {
 		t.Fatalf("create ledger gRPC client for %s: %v", addr, err)
 	}

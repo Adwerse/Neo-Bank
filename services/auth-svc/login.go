@@ -2,22 +2,25 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	crand "crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/argon2"
+
+	"neobank/pkg/authn"
 )
 
 const (
@@ -33,17 +36,16 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
-type refreshRequest struct {
-	RefreshToken string `json:"refresh_token"`
+// tokenPair is what issueTokenPair mints. Only the access token goes in
+// the response body; the refresh token goes in an HttpOnly cookie (see
+// refresh_cookie.go) so that no script on the page can ever read it.
+type tokenPair struct {
+	AccessToken  string
+	RefreshToken string
 }
 
-type logoutRequest struct {
-	RefreshToken string `json:"refresh_token"`
-}
-
-type tokenPairResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
+type accessTokenResponse struct {
+	AccessToken string `json:"access_token"`
 }
 
 type authUser struct {
@@ -51,12 +53,6 @@ type authUser struct {
 	Email        string
 	PasswordHash string
 	Status       string
-}
-
-type accessTokenClaims struct {
-	UserID string `json:"user_id"`
-	Email  string `json:"email"`
-	jwt.RegisteredClaims
 }
 
 type loginOutcome int
@@ -81,14 +77,14 @@ const (
 var dummyPasswordHash string
 
 func init() {
-	hash, err := hashPassword("timing-safety-placeholder")
+	hash, err := hashPassword(context.Background(), "timing-safety-placeholder")
 	if err != nil {
 		panic("auth-svc: failed to precompute dummy password hash: " + err.Error())
 	}
 	dummyPasswordHash = hash
 }
 
-func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) http.HandlerFunc {
+func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey, limiter loginLimiter, cookies refreshCookie) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -97,16 +93,36 @@ func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) http.
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
+		req.Email = normalizeEmail(req.Email)
 
 		ctx := r.Context()
-		user, outcome, err := authenticateUser(ctx, pool, req.Email, req.Password)
+		ip := clientIP(r)
+
+		// Checked before the password, so a blocked caller learns nothing
+		// and costs no argon2 work. The counters are keyed on the email
+		// whether or not an account exists, so a 429 reveals nothing either.
+		blocked, retryAfter, err := limiter.blocked(ctx, ip, req.Email)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Round(time.Second).Seconds())))
+			writeJSONError(w, http.StatusTooManyRequests, "too_many_login_attempts")
+			return
+		}
+
+		user, outcome, err := authenticateUser(ctx, pool, req.Email, req.Password)
+		if err != nil {
+			writeHashError(w, err)
 			return
 		}
 
 		switch outcome {
 		case loginInvalidCredentials:
+			if err := limiter.recordFailure(ctx, ip, req.Email); err != nil {
+				log.Printf("auth-svc: record failed login: %v", err)
+			}
 			writeJSONError(w, http.StatusUnauthorized, "invalid_credentials")
 			return
 		case loginNotVerified:
@@ -114,29 +130,36 @@ func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) http.
 			return
 		}
 
-		pair, err := issueTokenPair(ctx, rdb, jwtSecret, user)
+		if err := limiter.reset(ctx, req.Email); err != nil {
+			log.Printf("auth-svc: reset failed-login counter: %v", err)
+		}
+
+		pair, err := issueTokenPair(ctx, rdb, jwtKey, user)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
 
+		cookies.set(w, pair.RefreshToken)
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(pair)
+		json.NewEncoder(w).Encode(accessTokenResponse{AccessToken: pair.AccessToken})
 	}
 }
 
-func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) http.HandlerFunc {
+// refreshHandler redeems the refresh token from the HttpOnly cookie, not
+// from the request body: the frontend never sees the token at all.
+func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateKey, cookies refreshCookie) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
-		var req refreshRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
+		token := refreshTokenFrom(r)
+		if token == "" {
+			writeJSONError(w, http.StatusUnauthorized, "invalid_refresh_token")
 			return
 		}
 
 		ctx := r.Context()
-		user, outcome, err := consumeRefreshToken(ctx, rdb, pool, req.RefreshToken)
+		user, outcome, err := consumeRefreshToken(ctx, rdb, pool, token)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
@@ -144,47 +167,47 @@ func refreshHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtSecret string) htt
 
 		switch outcome {
 		case refreshInvalidToken:
+			cookies.clear(w)
 			writeJSONError(w, http.StatusUnauthorized, "invalid_refresh_token")
 			return
 		case refreshAccountNotActive:
+			cookies.clear(w)
 			writeJSONError(w, http.StatusUnauthorized, "account_not_active")
 			return
 		}
 
-		pair, err := issueTokenPair(ctx, rdb, jwtSecret, user)
+		pair, err := issueTokenPair(ctx, rdb, jwtKey, user)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
 
+		cookies.set(w, pair.RefreshToken)
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(pair)
+		json.NewEncoder(w).Encode(accessTokenResponse{AccessToken: pair.AccessToken})
 	}
 }
 
-func logoutHandler(rdb *redis.Client) http.HandlerFunc {
+func logoutHandler(rdb *redis.Client, cookies refreshCookie) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
-		var req logoutRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
-			return
-		}
-
 		ctx := r.Context()
-		userID, err := rdb.GetDel(ctx, refreshKeyPrefix+req.RefreshToken).Result()
-		if err != nil && !errors.Is(err, redis.Nil) {
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
-			return
-		}
-		if err == nil {
-			if err := rdb.SRem(ctx, userRefreshKeyPrefix+userID, req.RefreshToken).Err(); err != nil {
+		if token := refreshTokenFrom(r); token != "" {
+			userID, err := rdb.GetDel(ctx, refreshKeyPrefix+token).Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
 				writeJSONError(w, http.StatusInternalServerError, "internal_error")
 				return
 			}
+			if err == nil {
+				if err := rdb.SRem(ctx, userRefreshKeyPrefix+userID, token).Err(); err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "internal_error")
+					return
+				}
+			}
 		}
 
+		cookies.clear(w)
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]string{"status": "logged_out"})
 	}
@@ -207,7 +230,7 @@ func authenticateUser(ctx context.Context, pool *pgxpool.Pool, email, password s
 		hash = user.PasswordHash
 	}
 
-	ok, err := verifyPassword(password, hash)
+	ok, err := verifyPassword(ctx, password, hash)
 	if err != nil {
 		return authUser{}, 0, err
 	}
@@ -280,15 +303,15 @@ func findUserByID(ctx context.Context, pool *pgxpool.Pool, id string) (authUser,
 // issueTokenPair mints a fresh access+refresh pair for user and stores the
 // refresh token in Redis; it's the single place both login and refresh use
 // so the two never drift apart.
-func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtSecret string, user authUser) (tokenPairResponse, error) {
-	accessToken, err := newAccessToken(jwtSecret, user.ID, user.Email)
+func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtKey ed25519.PrivateKey, user authUser) (tokenPair, error) {
+	accessToken, err := authn.Sign(jwtKey, user.ID, user.Email, accessTokenTTL)
 	if err != nil {
-		return tokenPairResponse{}, err
+		return tokenPair{}, err
 	}
 
 	refreshToken, err := generateRefreshToken()
 	if err != nil {
-		return tokenPairResponse{}, err
+		return tokenPair{}, err
 	}
 
 	userSetKey := userRefreshKeyPrefix + user.ID
@@ -298,23 +321,10 @@ func issueTokenPair(ctx context.Context, rdb *redis.Client, jwtSecret string, us
 		pipe.Expire(ctx, userSetKey, refreshTokenTTL)
 		return nil
 	}); err != nil {
-		return tokenPairResponse{}, err
+		return tokenPair{}, err
 	}
 
-	return tokenPairResponse{AccessToken: accessToken, RefreshToken: refreshToken}, nil
-}
-
-func newAccessToken(jwtSecret, userID, email string) (string, error) {
-	now := time.Now()
-	claims := accessTokenClaims{
-		UserID: userID,
-		Email:  email,
-		RegisteredClaims: jwt.RegisteredClaims{
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(accessTokenTTL)),
-		},
-	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(jwtSecret))
+	return tokenPair{AccessToken: accessToken, RefreshToken: refreshToken}, nil
 }
 
 func generateRefreshToken() (string, error) {
@@ -329,7 +339,7 @@ func generateRefreshToken() (string, error) {
 // ($argon2id$v=%d$m=%d,t=%d,p=%d$salt$hash), re-derives a hash for password
 // using the parameters embedded in encodedHash, and compares in constant
 // time.
-func verifyPassword(password, encodedHash string) (bool, error) {
+func verifyPassword(ctx context.Context, password, encodedHash string) (bool, error) {
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false, errors.New("unsupported password hash format")
@@ -376,6 +386,11 @@ func verifyPassword(password, encodedHash string) (bool, error) {
 		return false, err
 	}
 
+	release, err := acquireArgonSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	computedHash := argon2.IDKey([]byte(password), salt, timeCost, memory, threads, uint32(len(storedHash)))
 	return subtle.ConstantTimeCompare(storedHash, computedHash) == 1, nil
 }

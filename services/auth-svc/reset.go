@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/mail"
 	"net/smtp"
 	"time"
 
@@ -18,7 +17,7 @@ import (
 
 const forgotPasswordCooldown = 60 * time.Second
 
-func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string) http.HandlerFunc {
+func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtpFrom string, limits codeLimits) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -29,7 +28,8 @@ func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtp
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
-		if _, err := mail.ParseAddress(req.Email); err != nil {
+		req.Email = normalizeEmail(req.Email)
+		if !validEmail(req.Email) {
 			writeJSONError(w, http.StatusBadRequest, "invalid_email")
 			return
 		}
@@ -43,6 +43,21 @@ func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtp
 		}
 		if !allowed {
 			writeJSONError(w, http.StatusTooManyRequests, "verification_code_cooldown")
+			return
+		}
+
+		// Over the daily budget the response is the usual uniform 200, but
+		// no code is issued: a distinct error here would tell a caller the
+		// budget was being spent, and the legitimate owner already has the
+		// codes sent earlier today.
+		withinBudget, err := takeCodeIssue(ctx, rdb, "password_reset", req.Email, limits.resetPerDay)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if !withinBudget {
+			log.Printf("auth-svc: daily password-reset code limit reached for an email; no code issued")
+			writeForgotPasswordAccepted(w)
 			return
 		}
 
@@ -61,16 +76,25 @@ func forgotPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client, smtpAddr, smtp
 		// Only ever send mail when the account actually exists, but always
 		// return the same response either way — and never let a send
 		// failure surface as a different status, or "exists but SMTP
-		// flaked" becomes distinguishable from "doesn't exist".
+		// flaked" becomes distinguishable from "doesn't exist". The send
+		// runs in the background: done inline, the SMTP round trip made
+		// responses for registered addresses measurably slower.
 		if issued {
-			if err := sendPasswordResetEmail(smtpAddr, smtpFrom, req.Email, code); err != nil {
-				log.Printf("auth-svc: failed to send password reset email to %s: %v", req.Email, err)
-			}
+			sendInBackground("password reset email", func() error {
+				return sendPasswordResetEmail(smtpAddr, smtpFrom, req.Email, code)
+			})
 		}
 
-		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{"message": "if the email is registered, a reset code has been sent"})
+		writeForgotPasswordAccepted(w)
 	}
+}
+
+// writeForgotPasswordAccepted is the one response /forgot-password gives
+// for every well-formed request that is not rate limited, whether or not
+// the account exists and whether or not a code was actually issued.
+func writeForgotPasswordAccepted(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"message": "if the email is registered, a reset code has been sent"})
 }
 
 // issuePasswordResetCode issues a password_reset verification code for the
@@ -117,6 +141,7 @@ func resetPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client) http.HandlerFun
 			writeJSONError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
+		req.Email = normalizeEmail(req.Email)
 		if len(req.NewPassword) < 8 {
 			writeJSONError(w, http.StatusBadRequest, "password_too_short")
 			return
@@ -125,18 +150,17 @@ func resetPasswordHandler(pool *pgxpool.Pool, rdb *redis.Client) http.HandlerFun
 		ctx := r.Context()
 		outcome, userID, err := resetPassword(ctx, pool, req.Email, req.Code, req.NewPassword)
 		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			writeHashError(w, err)
 			return
 		}
 
 		switch outcome {
 		case verifyUserNotFound, verifyNoActiveCode:
-			// Merged on purpose: unlike /verify-email (only ever reached
-			// right after /register, which already reveals registration
-			// status via its own 409), this endpoint is reachable cold with
-			// a guessed code for any email. Distinguishing "no such user"
-			// from "no code was ever requested" would reopen the exact
-			// enumeration hole /forgot-password's uniform response closes.
+			// Merged on purpose, as on /verify-email: this endpoint is
+			// reachable cold with a guessed code for any email, and
+			// distinguishing "no such user" from "no code was ever
+			// requested" would reopen the enumeration hole
+			// /forgot-password's uniform response closes.
 			writeJSONError(w, http.StatusBadRequest, "invalid_reset_code")
 			return
 		case verifyCodeExpired:
@@ -189,7 +213,7 @@ func resetPassword(ctx context.Context, pool *pgxpool.Pool, email, code, newPass
 		return outcome, "", tx.Commit(ctx)
 	}
 
-	newHash, err := hashPassword(newPassword)
+	newHash, err := hashPassword(ctx, newPassword)
 	if err != nil {
 		return 0, "", err
 	}

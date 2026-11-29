@@ -4,10 +4,12 @@ use (
 	./gateway
 	./infra/failover
 	./loadtest
+	./pkg/authn
 	./pkg/health
 	./pkg/iban
 	./pkg/outbox
 	./pkg/pgha
+	./pkg/svcauth
 	./pkg/tracing
 	./proto/gen/go
 	./services/accounts-svc
