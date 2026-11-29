@@ -118,6 +118,13 @@ func main() {
 		minioBucket = defaultMinioBucket
 	}
 	minioUseSSL := os.Getenv("MINIO_USE_SSL") == "true"
+	// Defaults to MINIO_USE_SSL, which is right whenever both endpoints are
+	// the same server (docker compose). On OpenShift the public endpoint is
+	// an HTTPS Route in front of a plain-HTTP MinIO, so it is set separately.
+	minioPublicUseSSL := minioUseSSL
+	if v := os.Getenv("MINIO_PUBLIC_USE_SSL"); v != "" {
+		minioPublicUseSSL = v == "true"
+	}
 	setArgonConcurrency(envPositiveInt("ARGON2_MAX_CONCURRENCY", runtime.NumCPU()))
 	avatarUploadRateLimit := defaultAvatarUploadRateLimit
 	if v := os.Getenv("AVATAR_UPLOAD_RATE_LIMIT"); v != "" {
@@ -183,7 +190,10 @@ func main() {
 		log.Fatalf("auth-svc: failed to run migrations: %v", err)
 	}
 
-	rdb := redis.NewClient(&redis.Options{Addr: redisAddr})
+	// REDIS_PASSWORD is empty under docker compose, where Redis has no host
+	// port and no password; the OpenShift deployment sets one, since Redis
+	// holds every live refresh token.
+	rdb := redis.NewClient(&redis.Options{Addr: redisAddr, Password: os.Getenv("REDIS_PASSWORD")})
 	defer rdb.Close()
 
 	kafkaWriter := newKafkaWriter(kafkaBrokers, kafkaTopic)
@@ -191,7 +201,7 @@ func main() {
 
 	// No network I/O here — same lazy-connect reasoning as the Redis and
 	// Kafka clients above tolerate a not-yet-ready dependency at startup.
-	avatarStore, err := newAvatarStorage(minioEndpoint, minioPublicEndpoint, minioAccessKey, minioSecretKey, minioBucket, minioUseSSL)
+	avatarStore, err := newAvatarStorage(minioEndpoint, minioPublicEndpoint, minioAccessKey, minioSecretKey, minioBucket, minioUseSSL, minioPublicUseSSL)
 	if err != nil {
 		log.Fatalf("auth-svc: failed to create minio client: %v", err)
 	}
