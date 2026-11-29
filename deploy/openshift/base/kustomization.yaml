@@ -1,0 +1,83 @@
+# The whole Neo-Bank stack, environment-independent. It is not applied on
+# its own: an overlay (overlays/local) adds the namespace, the public Route
+# host names and the neobank-secrets Secret every workload reads.
+#
+# What differs from docker-compose.yml, and why:
+#   - One Postgres instead of the three-node Patroni cluster behind HAProxy.
+#     A laptop-sized OpenShift has no room for it, and the services already
+#     treat the replica URL as optional. The failover demo stays a compose
+#     feature (README, "Run on OpenShift Local").
+#   - One Kafka broker in KRaft mode, as in compose.
+#   - Redis requires a password (REDIS_PASSWORD).
+#   - MinIO is bitnamilegacy/minio: the official minio/minio images are no
+#     longer published on Docker Hub. It creates the avatars bucket itself.
+#   - Only the web app, MinIO, Mailpit and Jaeger are reachable from outside
+#     (routes.yaml); the gateway is reached through the web app's nginx, the
+#     services only from inside the namespace (networkpolicies.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: neobank
+
+resources:
+  - postgres.yaml
+  - kafka.yaml
+  - redis.yaml
+  - minio.yaml
+  - mailpit.yaml
+  - jaeger.yaml
+  - gateway.yaml
+  - auth-svc.yaml
+  - accounts-svc.yaml
+  - ledger-svc.yaml
+  - transfers-svc.yaml
+  - fraud-svc.yaml
+  - notifications-svc.yaml
+  - frontend.yaml
+  - routes.yaml
+  - networkpolicies.yaml
+
+# Non-secret settings shared by the Go services (loaded with envFrom).
+# Service-specific values (GRPC_PORT, DATABASE_URL) are set on each
+# Deployment, and anything sensitive comes from the neobank-secrets Secret.
+configMapGenerator:
+  - name: neobank-config
+    literals:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=jaeger:4317
+      - KAFKA_BROKERS=kafka:9092
+      - KAFKA_TOPIC=user.events
+      - KAFKA_USER_EVENTS_TOPIC=user.events
+      - KAFKA_ACCOUNT_EVENTS_TOPIC=account.events
+      - KAFKA_TRANSFER_EVENTS_TOPIC=transfer.events
+      - KAFKA_TRANSFER_DLQ_TOPIC=transfer.events.dlq
+      - SMTP_ADDR=mailpit:1025
+      - SMTP_FROM=noreply@neobank.local
+      - REDIS_ADDR=redis:6379
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ROOT_USER=neobank
+      - MINIO_BUCKET=avatars
+      - MINIO_USE_SSL=false
+      # The browser reaches MinIO through an HTTPS Route; the overlay sets
+      # MINIO_PUBLIC_ENDPOINT to that Route's host.
+      - MINIO_PUBLIC_USE_SSL=true
+      - LEDGER_GRPC_ADDR=ledger-svc:8083
+      - ACCOUNTS_GRPC_ADDR=accounts-svc:9082
+      - FRAUD_GRPC_ADDR=fraud-svc:9085
+      - BANK_CODE=ZZZZ
+      - IBAN_RESOLVE_RATE_LIMIT=10
+      - IBAN_RESOLVE_RATE_WINDOW=5m
+      - LOGIN_MAX_FAILURES_PER_EMAIL=10
+      - LOGIN_MAX_FAILURES_PER_IP=50
+      - LOGIN_FAILURE_WINDOW=15m
+      # Requests reach auth-svc through router -> web app nginx -> gateway;
+      # the two proxies in front of the gateway each append one
+      # X-Forwarded-For entry, so the client is two entries left of the last
+      # one (see clientIP in services/auth-svc/login_limit.go). Without this
+      # every login would count against nginx's single pod IP.
+      - TRUSTED_PROXY_HOPS=2
+      # runtime.NumCPU() inside a container reports the node's CPUs, not
+      # the pod's share, so the argon2 slot count is set explicitly to fit
+      # auth-svc's memory limit (19 MiB per hash).
+      - ARGON2_MAX_CONCURRENCY=2

@@ -1,0 +1,246 @@
+# Who may open a connection to whom inside the namespace. Everything is
+# denied by default; each policy below opens exactly one path the services
+# actually use. This is what "only the gateway is reachable, and only from
+# the web app" means at the network level: even a pod that somehow ran in
+# this namespace could not reach ledger-svc unless it were transfers-svc or
+# accounts-svc (and it would still need INTERNAL_SERVICE_TOKEN).
+#
+# Policies only restrict ingress; outbound traffic (builds pulling modules,
+# transfers-svc calling Stripe) is unaffected.
+#
+# If something cannot connect after a change, `oc get networkpolicy` and
+# `oc delete networkpolicy --all` (then re-apply) tell you quickly whether a
+# policy is the cause.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+# The OpenShift router, so the Routes in routes.yaml work. Both namespace
+# labels are matched: the first is OVN-Kubernetes (current OpenShift and
+# OpenShift Local), the second the older OpenShift SDN.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-router
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["frontend", "minio", "mailpit", "jaeger"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+        - namespaceSelector:
+            matchLabels:
+              network.openshift.io/policy-group: ingress
+  policyTypes: ["Ingress"]
+---
+# The node itself: kubelet health probes, and the router when it runs in
+# the host network. This is the selector OpenShift documents for exactly
+# that purpose.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-host-network
+spec:
+  podSelector: {}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-to-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: frontend
+      ports:
+        - port: 8080
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-to-http-services
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["auth-svc", "accounts-svc", "transfers-svc"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - port: 8081
+        - port: 8082
+        - port: 8084
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-transfers-to-accounts-grpc
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: accounts-svc
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: transfers-svc
+      ports:
+        - port: 9082
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-transfers-to-fraud
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-svc
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: transfers-svc
+      ports:
+        - port: 9085
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-ledger
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ledger-svc
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["transfers-svc", "accounts-svc"]
+      ports:
+        - port: 8083
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["auth-svc", "accounts-svc", "ledger-svc", "transfers-svc", "fraud-svc", "notifications-svc"]
+      ports:
+        - port: 5432
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-kafka
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kafka
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["gateway", "auth-svc", "accounts-svc", "transfers-svc", "notifications-svc", "kafka-topics"]
+      ports:
+        - port: 9092
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-auth-to-redis-and-minio
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["redis", "minio"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: auth-svc
+      ports:
+        - port: 6379
+        - port: 9000
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-mailpit-smtp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mailpit
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["auth-svc", "notifications-svc"]
+      ports:
+        - port: 1025
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-jaeger-otlp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: jaeger
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["gateway", "auth-svc", "accounts-svc", "ledger-svc", "transfers-svc", "fraud-svc", "notifications-svc"]
+      ports:
+        - port: 4317
+  policyTypes: ["Ingress"]

@@ -1,0 +1,18 @@
+# In-cluster image builds. Applied before the app (deploy.sh does both), so
+# the ImageStreams exist and hold an image by the time a Deployment asks
+# for one.
+#
+# Each BuildConfig takes a binary source: deploy.sh packs the local source
+# tree into one archive and uploads it with `oc start-build --from-archive`,
+# so what gets built is your working copy, not whatever was last pushed to
+# GitHub, and nothing needs a container runtime or registry login on the
+# host.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: neobank
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: neobank
+resources:
+  - imagestreams.yaml
+  - buildconfigs.yaml

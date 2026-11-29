@@ -1,0 +1,123 @@
+# The only service the web app talks to (through its nginx; see
+# frontend.yaml). Holds just the public half of the token-signing key.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/component: api-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/component: api-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gateway
+        app.kubernetes.io/component: api-gateway
+      annotations:
+        # Resolve "gateway:latest" through the gateway ImageStream
+        # (build/imagestreams.yaml) to the image the last build produced.
+        alpha.image.policy.openshift.io/resolve-names: "*"
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Wait until the kafka-topics Job (kafka.yaml) has created every topic
+        # this service consumes. A kafka-go consumer that joins its group
+        # before its topic exists is assigned no partitions and never
+        # rebalances on its own, so it would silently consume nothing until
+        # restarted. --describe never creates a topic, so topics only ever
+        # come from the Job, with the right retention policy.
+        - name: wait-for-topics
+          image: docker.io/bitnamilegacy/kafka:3.7.1
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              for topic in transfer.events account.events; do
+                until kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic "$topic" >/dev/null 2>&1; do
+                  echo "waiting for Kafka topic $topic"
+                  sleep 3
+                done
+              done
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xms64m -Xmx128m"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: gateway
+          image: gateway:latest
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: neobank-config
+          env:
+            - name: JWT_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: JWT_PUBLIC_KEY
+            - name: INTERNAL_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: INTERNAL_SERVICE_TOKEN
+          # Startup waits out migrations and a database that is still
+          # coming up; only then do readiness and liveness take over.
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

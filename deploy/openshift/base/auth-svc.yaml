@@ -1,0 +1,110 @@
+# Users, sessions and profiles. The only holder of JWT_PRIVATE_KEY. Its
+# memory limit leaves room for ARGON2_MAX_CONCURRENCY (neobank-config)
+# hashes of 19 MiB each.
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth-svc
+  labels:
+    app.kubernetes.io/name: auth-svc
+    app.kubernetes.io/component: backend
+spec:
+  selector:
+    app.kubernetes.io/name: auth-svc
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-svc
+  labels:
+    app.kubernetes.io/name: auth-svc
+    app.kubernetes.io/component: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: auth-svc
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: auth-svc
+        app.kubernetes.io/component: backend
+      annotations:
+        # Resolve "auth-svc:latest" through the auth-svc ImageStream
+        # (build/imagestreams.yaml) to the image the last build produced.
+        alpha.image.policy.openshift.io/resolve-names: "*"
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: auth-svc
+          image: auth-svc:latest
+          ports:
+            - name: http
+              containerPort: 8081
+          envFrom:
+            - configMapRef:
+                name: neobank-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: "postgres://neobank:$(POSTGRES_PASSWORD)@postgres:5432/neobank?sslmode=disable"
+            - name: JWT_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: JWT_PRIVATE_KEY
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: REDIS_PASSWORD
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                configMapKeyRef:
+                  name: neobank-config
+                  key: MINIO_ROOT_USER
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: MINIO_ROOT_PASSWORD
+          # Startup waits out migrations and a database that is still
+          # coming up; only then do readiness and liveness take over.
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

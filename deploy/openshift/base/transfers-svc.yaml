@@ -1,0 +1,111 @@
+# Transfers, deposits and withdrawals. With a single Postgres the
+# replica URL is the primary itself, which the service already allows.
+apiVersion: v1
+kind: Service
+metadata:
+  name: transfers-svc
+  labels:
+    app.kubernetes.io/name: transfers-svc
+    app.kubernetes.io/component: backend
+spec:
+  selector:
+    app.kubernetes.io/name: transfers-svc
+  ports:
+    - name: http
+      port: 8084
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transfers-svc
+  labels:
+    app.kubernetes.io/name: transfers-svc
+    app.kubernetes.io/component: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: transfers-svc
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: transfers-svc
+        app.kubernetes.io/component: backend
+      annotations:
+        # Resolve "transfers-svc:latest" through the transfers-svc ImageStream
+        # (build/imagestreams.yaml) to the image the last build produced.
+        alpha.image.policy.openshift.io/resolve-names: "*"
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: transfers-svc
+          image: transfers-svc:latest
+          ports:
+            - name: http
+              containerPort: 8084
+          envFrom:
+            - configMapRef:
+                name: neobank-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: "postgres://neobank:$(POSTGRES_PASSWORD)@postgres:5432/neobank?sslmode=disable"
+            - name: DATABASE_URL_REPLICA
+              value: "$(DATABASE_URL)"
+            - name: INTERNAL_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: INTERNAL_SERVICE_TOKEN
+            - name: JWT_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: JWT_PUBLIC_KEY
+            - name: STRIPE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: STRIPE_SECRET_KEY
+            - name: STRIPE_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: STRIPE_WEBHOOK_SECRET
+          # Startup waits out migrations and a database that is still
+          # coming up; only then do readiness and liveness take over.
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

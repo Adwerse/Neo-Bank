@@ -9,3 +9,6 @@
 # in docker-compose.yml as a "harmless dev value" — it was not harmless:
 # anyone could sign a token for any user with it.)
 .env
+
+# OpenShift Local secrets, written by deploy/openshift/scripts/gen-secrets.sh.
+deploy/openshift/overlays/local/secrets.env
