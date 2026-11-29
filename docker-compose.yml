@@ -120,8 +120,13 @@ services:
         condition: service_healthy
       ledger-svc:
         condition: service_started
-      kafka:
-        condition: service_started
+      # Not just kafka: the topics must exist before accounts-svc joins its
+      # consumer group. A kafka-go consumer that joins before user.events
+      # exists is assigned no partitions and never rebalances on its own, so
+      # it would silently create no accounts until restarted. gateway and
+      # notifications-svc wait on kafka-init for the same reason.
+      kafka-init:
+        condition: service_completed_successfully
 
   ledger-svc:
     build:
