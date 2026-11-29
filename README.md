@@ -337,7 +337,7 @@ docker compose up -d
 cd frontend && npm install && npm run dev      # http://localhost:5173
 ```
 
-The first build compiles the Go images and takes a few minutes. `docker compose ps` should show 17 running containers and two one-shot jobs, `kafka-init` and `minio-init`, that exit with code 0.
+The first build compiles the Go images and takes a few minutes. `docker compose ps` should show 17 running containers and one one-shot job, `kafka-init`, that exits with code 0.
 
 Everything except card deposits works without Stripe keys: registration, transfers, fraud checks, live updates and failover. To put money on an account without Stripe, use the dev tool. It moves money from a genesis account through the same `ExecuteTransfer` code path as a real transfer:
 
