@@ -14,7 +14,10 @@ COPY gateway ./gateway
 WORKDIR /src/gateway
 RUN go build -o /out/server .
 
-FROM alpine:latest
+FROM alpine:3.22
 COPY --from=build /out/server /server
+# Unprivileged: the binary writes nothing to disk. OpenShift swaps in a
+# random UID from the project range anyway; this keeps compose non-root too.
+USER 65532:0
 EXPOSE 8080
 CMD ["/server"]
