@@ -243,10 +243,11 @@ func main() {
 	// else the refresh cookie must never travel unencrypted.
 	cookies := refreshCookie{secure: os.Getenv("COOKIE_SECURE") != "false"}
 	http.HandleFunc("/login", loginHandler(pool, rdb, jwtKey, loginLimiter{
-		rdb:         rdb,
-		maxPerEmail: int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_EMAIL", defaultLoginMaxFailuresPerEmail)),
-		maxPerIP:    int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_IP", defaultLoginMaxFailuresPerIP)),
-		window:      envDuration("LOGIN_FAILURE_WINDOW", defaultLoginFailureWindow),
+		rdb:              rdb,
+		maxPerEmail:      int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_EMAIL", defaultLoginMaxFailuresPerEmail)),
+		maxPerIP:         int64(envPositiveInt("LOGIN_MAX_FAILURES_PER_IP", defaultLoginMaxFailuresPerIP)),
+		window:           envDuration("LOGIN_FAILURE_WINDOW", defaultLoginFailureWindow),
+		trustedProxyHops: envNonNegativeInt("TRUSTED_PROXY_HOPS", 0),
 	}, cookies))
 	http.HandleFunc("/refresh", refreshHandler(pool, rdb, jwtKey, cookies))
 	http.HandleFunc("/logout", logoutHandler(rdb, cookies))
@@ -286,6 +287,20 @@ func envPositiveInt(name string, def int) int {
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
 		log.Fatalf("auth-svc: invalid %s %q: must be a positive integer", name, v)
+	}
+	return n
+}
+
+// envNonNegativeInt reads a setting that may be zero, falling back to def
+// when unset and refusing to start on a malformed value.
+func envNonNegativeInt(name string, def int) int {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		log.Fatalf("auth-svc: invalid %s %q: must be a non-negative integer", name, v)
 	}
 	return n
 }
