@@ -17,3 +17,7 @@
 *.cfg text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+
+# frontend/nginx.conf is copied into the web app's image and read by nginx
+# on Linux; same reasoning as *.cfg above.
+*.conf text eol=lf
