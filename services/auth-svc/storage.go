@@ -64,7 +64,12 @@ type avatarStorage struct {
 // here — like this service's other client constructors (Redis, Kafka),
 // connecting is deferred to first use, so a MinIO that isn't up yet at
 // process start doesn't fail startup.
-func newAvatarStorage(endpoint, publicEndpoint, accessKey, secretKey, bucket string, useSSL bool) (*avatarStorage, error) {
+//
+// useSSL and publicUseSSL are separate because the two endpoints can sit
+// on different sides of TLS: on OpenShift the browser reaches MinIO through
+// an HTTPS Route while this service talks to it over plain HTTP inside the
+// cluster, and a presigned URL has to carry the scheme the browser uses.
+func newAvatarStorage(endpoint, publicEndpoint, accessKey, secretKey, bucket string, useSSL, publicUseSSL bool) (*avatarStorage, error) {
 	// Region is pinned explicitly (MinIO's own default) rather than left
 	// for minio-go to auto-detect: auto-detection calls GetBucketLocation
 	// against the client's own configured endpoint, and publicClient's
@@ -86,7 +91,7 @@ func newAvatarStorage(endpoint, publicEndpoint, accessKey, secretKey, bucket str
 	}
 	publicClient, err := minio.New(publicEndpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(accessKey, secretKey, ""),
-		Secure: useSSL,
+		Secure: publicUseSSL,
 		Region: region,
 	})
 	if err != nil {

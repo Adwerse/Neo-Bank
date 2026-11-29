@@ -20,7 +20,10 @@ set it as the HttpOnly, `SameSite=Strict` cookie `neobank_refresh`;
 Failed logins are counted in Redis per email and per client IP
 (`LOGIN_MAX_FAILURES_PER_EMAIL`, default 10, and `LOGIN_MAX_FAILURES_PER_IP`,
 default 50, per `LOGIN_FAILURE_WINDOW`, default 15m); at the limit `/login`
-answers 429 with `Retry-After`. At most `ARGON2_MAX_CONCURRENCY` (default: CPU
+answers 429 with `Retry-After`. The client IP is read from `X-Forwarded-For`,
+skipping `TRUSTED_PROXY_HOPS` proxy entries from the right (0 under compose,
+2 on OpenShift, where the router and the web app's nginx sit in front of the
+gateway). At most `ARGON2_MAX_CONCURRENCY` (default: CPU
 count) password hashes run at once; a request that cannot get a slot within
 five seconds gets 503 `server_busy` instead of adding 19 MiB to the heap.
 

@@ -1,0 +1,64 @@
+# OpenShift Local (CRC): project "neobank", Route hosts on CRC's default
+# apps domain, and secrets from secrets.env (gitignored; create it with
+# deploy/openshift/scripts/gen-secrets.sh).
+#
+# The host names are also used by deploy.sh (APPS_DOMAIN) for the web app's
+# build: if you change them here, change them there too.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: neobank
+
+resources:
+  - ../../base
+
+configMapGenerator:
+  - name: neobank-config
+    behavior: merge
+    literals:
+      # The host auth-svc signs presigned avatar URLs for: the "minio"
+      # Route below.
+      - MINIO_PUBLIC_ENDPOINT=neobank-minio.apps-crc.testing
+
+# Generated with a content hash in its name, so changing a secret rolls
+# every workload that reads it.
+secretGenerator:
+  - name: neobank-secrets
+    envs:
+      - secrets.env
+
+patches:
+  - target:
+      kind: Route
+      name: neobank
+    patch: |-
+      - op: add
+        path: /spec/host
+        value: neobank.apps-crc.testing
+  - target:
+      kind: Route
+      name: minio
+    patch: |-
+      - op: add
+        path: /spec/host
+        value: neobank-minio.apps-crc.testing
+  - target:
+      kind: Route
+      name: minio-console
+    patch: |-
+      - op: add
+        path: /spec/host
+        value: neobank-minio-console.apps-crc.testing
+  - target:
+      kind: Route
+      name: mailpit
+    patch: |-
+      - op: add
+        path: /spec/host
+        value: neobank-mail.apps-crc.testing
+  - target:
+      kind: Route
+      name: jaeger
+    patch: |-
+      - op: add
+        path: /spec/host
+        value: neobank-jaeger.apps-crc.testing

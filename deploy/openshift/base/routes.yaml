@@ -1,0 +1,91 @@
+# Everything reachable from outside the cluster. All edge-terminated TLS:
+# the router serves HTTPS and redirects plain HTTP. Host names come from the
+# overlay. The gateway and the Go services have no Route at all.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: neobank
+  labels:
+    app.kubernetes.io/name: frontend
+  annotations:
+    # The router's default idle timeout is about as long as the gateway's
+    # 30-second WebSocket heartbeat, which would cut live updates off;
+    # /ws goes through this Route.
+    haproxy.router.openshift.io/timeout: 1h
+spec:
+  to:
+    kind: Service
+    name: frontend
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+# MinIO's S3 API: the browser uploads avatars here with presigned POSTs and
+# loads them with presigned GETs. auth-svc signs those URLs for this host
+# (MINIO_PUBLIC_ENDPOINT), and the web app's CSP allows it
+# (VITE_AVATAR_ORIGIN at build time).
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: minio
+  labels:
+    app.kubernetes.io/name: minio
+spec:
+  to:
+    kind: Service
+    name: minio
+  port:
+    targetPort: api
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: minio-console
+  labels:
+    app.kubernetes.io/name: minio
+spec:
+  to:
+    kind: Service
+    name: minio
+  port:
+    targetPort: console
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: mailpit
+  labels:
+    app.kubernetes.io/name: mailpit
+spec:
+  to:
+    kind: Service
+    name: mailpit
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: jaeger
+  labels:
+    app.kubernetes.io/name: jaeger
+spec:
+  to:
+    kind: Service
+    name: jaeger
+  port:
+    targetPort: ui
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

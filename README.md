@@ -337,7 +337,7 @@ docker compose up -d
 cd frontend && npm install && npm run dev      # http://localhost:5173
 ```
 
-The first build compiles the Go images and takes a few minutes. `docker compose ps` should show 17 running containers and two one-shot jobs, `kafka-init` and `minio-init`, that exit with code 0.
+The first build compiles the Go images and takes a few minutes. `docker compose ps` should show 17 running containers and one one-shot job, `kafka-init`, that exits with code 0.
 
 Everything except card deposits works without Stripe keys: registration, transfers, fraud checks, live updates and failover. To put money on an account without Stripe, use the dev tool. It moves money from a genesis account through the same `ExecuteTransfer` code path as a real transfer:
 
@@ -370,6 +370,64 @@ Without a running `stripe listen`, deposits still settle: after two minutes the 
 Every published port is bound to `127.0.0.1`, so none of these is reachable from another machine. Redis, Kafka and the internal services have no host port at all.
 
 [DEMO.md](DEMO.md) is a 5–10 minute walkthrough of the whole system, from registration to killing the Postgres leader, with a `curl` fallback for every step.
+
+## Run on OpenShift Local
+
+[OpenShift Local](https://developers.redhat.com/products/openshift-local/overview) (formerly CodeReady Containers, `crc`) runs a single-node OpenShift cluster in a VM on your machine. [`deploy/openshift/`](deploy/openshift) deploys the whole stack into it: the images are built inside the cluster from your working copy, and only the web app and the developer tools are reachable from outside, over HTTPS.
+
+Requirements: OpenShift Local with the OpenShift preset, plus Go 1.25 and `openssl` on the host. On Windows, run the scripts from Git Bash, which ships both bash and openssl. OpenShift itself uses most of the VM's default memory, so give the VM room for Neo-Bank's roughly 3 GiB:
+
+```bash
+crc setup
+crc config set memory 16384    # MiB
+crc config set cpus 6
+crc config set disk-size 60    # GiB
+crc start                      # prints the developer and kubeadmin passwords
+eval $(crc oc-env)             # puts oc on PATH (PowerShell: & crc oc-env | Invoke-Expression)
+oc login -u developer -p developer https://api.crc.testing:6443
+```
+
+Then, from the repository root:
+
+```bash
+bash deploy/openshift/scripts/gen-secrets.sh   # writes deploy/openshift/overlays/local/secrets.env (gitignored)
+bash deploy/openshift/scripts/deploy.sh        # builds 8 images in the cluster, deploys, waits until everything is ready
+```
+
+`gen-secrets.sh` generates every password, the internal service token and a fresh JWT key pair, and copies your Stripe test keys from `.env` if they are there. The first `deploy.sh` run takes a while: eight in-cluster builds download their Go modules and npm packages, and the infrastructure images are pulled.
+
+| URL | What it is |
+| --- | --- |
+| https://neobank.apps-crc.testing | the web app: nginx serving the production build and proxying `/api` and `/ws` to the gateway |
+| https://neobank-mail.apps-crc.testing | Mailpit, with every verification and reset code |
+| https://neobank-jaeger.apps-crc.testing | Jaeger |
+| https://neobank-minio-console.apps-crc.testing | MinIO console: user `neobank`, password `MINIO_ROOT_PASSWORD` in `secrets.env` |
+
+The certificates are OpenShift Local's self-signed ones. Accept the browser warning for the app, and once for https://neobank-minio.apps-crc.testing as well: the browser uploads and loads avatars from MinIO directly, and fails silently on a certificate it has not accepted.
+
+```bash
+bash deploy/openshift/scripts/deploy.sh auth-svc            # rebuild one service after a code change and roll it out
+SKIP_BUILD=1 bash deploy/openshift/scripts/deploy.sh        # re-apply the manifests only
+bash deploy/openshift/scripts/topup.sh <account-id> 50000   # fund an account without Stripe; the id is in GET /api/accounts/me
+oc get pods -n neobank
+oc logs deploy/transfers-svc -n neobank
+oc delete project neobank                                   # remove everything, volumes included
+```
+
+How it differs from `docker compose`:
+
+- **One Postgres instead of three Patroni nodes.** A laptop-sized cluster has no room for the HA setup, and the services already treat the replica URL as optional. The failover demo and the failover test stay on compose.
+- **Only the web app, MinIO, Mailpit and Jaeger have Routes.** The gateway is reached through the web app's nginx, and the services only from inside the project. Network policies ([`networkpolicies.yaml`](deploy/openshift/base/networkpolicies.yaml)) deny everything else, path by path: only transfers-svc and accounts-svc can reach ledger-svc, for example.
+- **Every pod runs under OpenShift's restricted policy.** That means a random non-root UID, no privilege escalation and no Linux capabilities; the Go services and the web app also get a read-only root filesystem.
+- **Secrets come from a Secret built from `secrets.env`.** Redis requires a password, and the refresh cookie stays `Secure` because every Route is HTTPS.
+- **Card deposits need Stripe test keys.** Put them in `.env` before running `gen-secrets.sh`, and `VITE_STRIPE_PUBLISHABLE_KEY` in `frontend/.env` before `deploy.sh`. To deliver webhooks, run `stripe listen --skip-verify --forward-to https://neobank.apps-crc.testing/api/webhooks/stripe`. Without it, the reconciliation worker still settles deposits after two minutes.
+
+If something does not come up:
+
+- **A host name does not resolve.** Add it to your hosts file (`C:\Windows\System32\drivers\etc\hosts` on Windows) with the address `crc ip` prints.
+- **A pod is not ready.** `deploy.sh` lists the pods; `oc describe pod <name>` and `oc logs <name>` usually say why. For a failed build, run `oc logs build/<image>-<n>`.
+- **gateway, accounts-svc or notifications-svc stays in `Init:0/1`.** Their `wait-for-topics` init container holds them until the `kafka-topics` Job has created the Kafka topics they consume; a consumer started before its topic exists would silently get no partitions. Check the Job with `oc logs job/kafka-topics -n neobank`.
+- **Pods cannot reach each other after you change a manifest.** A network policy is the usual cause; `oc get networkpolicy -n neobank` lists them.
 
 ## Tests
 
@@ -407,11 +465,12 @@ services/
   transfers-svc/    transfers, deposits, withdrawals, Stripe webhook, reconciliation
   fraud-svc/        rule-based scoring
   notifications-svc/  email from Kafka events, retry and DLQ
-pkg/                shared Go modules: outbox, pgha (pools and retry for failover), tracing, iban, health
+pkg/                shared Go modules: authn (JWT), svcauth (service token), outbox, pgha (pools and retry for failover), tracing, iban, health
 proto/              gRPC contracts and generated Go code
 infra/              Patroni, HAProxy and Postgres config; the failover test
+deploy/openshift/   OpenShift Local: in-cluster builds, Kustomize manifests, deploy scripts
 loadtest/           k6 profiles and the lt tool (setup, probe, verify, report)
-frontend/           React 19, TypeScript, Vite, TanStack Query, Recharts, Stripe Elements
+frontend/           React 19, TypeScript, Vite, TanStack Query, Recharts, Stripe Elements; Dockerfile + nginx for production
 docs/               screenshots and charts used in this README
 ```
 

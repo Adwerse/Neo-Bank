@@ -26,7 +26,7 @@ func newTestAvatarStorage(t *testing.T) *avatarStorage {
 	if os.Getenv("DATABASE_URL") == "" {
 		t.Skip("DATABASE_URL not set; skipping test that requires the full docker-compose stack (including MinIO)")
 	}
-	storage, err := newAvatarStorage("localhost:9000", "localhost:9000", "neobank", "neobank_dev_password", "avatars", false)
+	storage, err := newAvatarStorage("localhost:9000", "localhost:9000", "neobank", "neobank_dev_password", "avatars", false, false)
 	if err != nil {
 		t.Fatalf("newAvatarStorage: %v", err)
 	}

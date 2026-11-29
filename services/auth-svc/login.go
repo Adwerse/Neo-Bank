@@ -96,7 +96,7 @@ func loginHandler(pool *pgxpool.Pool, rdb *redis.Client, jwtKey ed25519.PrivateK
 		req.Email = normalizeEmail(req.Email)
 
 		ctx := r.Context()
-		ip := clientIP(r)
+		ip := clientIP(r, limiter.trustedProxyHops)
 
 		// Checked before the password, so a blocked caller learns nothing
 		// and costs no argon2 work. The counters are keyed on the email

@@ -90,8 +90,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
+      minio:
+        condition: service_healthy
 
   accounts-svc:
     build:
@@ -120,8 +120,13 @@ services:
         condition: service_healthy
       ledger-svc:
         condition: service_started
-      kafka:
-        condition: service_started
+      # Not just kafka: the topics must exist before accounts-svc joins its
+      # consumer group. A kafka-go consumer that joins before user.events
+      # exists is assigned no partitions and never rebalances on its own, so
+      # it would silently create no accounts until restarted. gateway and
+      # notifications-svc wait on kafka-init for the same reason.
+      kafka-init:
+        condition: service_completed_successfully
 
   ledger-svc:
     build:
@@ -464,49 +469,42 @@ services:
     ports:
       - "127.0.0.1:8025:8025"
 
-  # S3-compatible object storage for avatar uploads. Provisioned this
-  # sprint (bucket only — nothing uploads into it yet, that's next); see
-  # README's "Honest limitations" for the prod-swap story: R2/S3 speak
-  # the same API, so going to production is an endpoint/credential change
-  # here and in whichever service ends up with an S3 client, not a
-  # rewrite. Dev credentials are the same "publicly a file in this repo
-  # the moment it's committed, so hiding them is pointless" reasoning as
-  # Postgres's — see that bullet in README.
+  # S3-compatible object storage for avatars. R2/S3 speak the same API, so
+  # going to production is an endpoint/credential change, not a rewrite.
+  # Dev credentials are the same "publicly a file in this repo the moment
+  # it's committed, so hiding them is pointless" reasoning as Postgres's —
+  # see that bullet in README.
   #
-  # No healthcheck block: MinIO's image ships no shell utility (curl/wget)
-  # a HEALTHCHECK could use — the same situation kafka is in below, and
-  # solved the same way: minio-init retry-loops until the API actually
-  # answers, rather than the compose file asserting a liveness check that
-  # doesn't have a command to run.
+  # bitnamilegacy/minio rather than minio/minio: the official minio/minio
+  # and minio/mc images are no longer published on Docker Hub, so a fresh
+  # machine could not pull them at all. This image runs as a non-root user,
+  # creates the avatars bucket itself (MINIO_DEFAULT_BUCKETS) — which is
+  # why the old minio-init job is gone — and ships curl, so MinIO finally
+  # has a healthcheck that auth-svc can wait on. The OpenShift deployment
+  # uses the same image (deploy/openshift/base/minio.yaml).
+  #
+  # Its data lives in a new volume, minio_bitnami_data: the old minio_data
+  # volume was written by root, which this image's non-root user cannot
+  # write to. Avatars uploaded before the switch are not carried over;
+  # `docker volume rm neo-bank_minio_data` reclaims the old volume.
   minio:
-    image: minio/minio:latest
+    image: docker.io/bitnamilegacy/minio:2025.7.23-debian-12-r5
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
     environment:
       MINIO_ROOT_USER: neobank
       MINIO_ROOT_PASSWORD: neobank_dev_password
-    command: server /data --console-address ":9001"
+      MINIO_DEFAULT_BUCKETS: avatars
     volumes:
-      - minio_data:/data
-
-  # One-shot: waits for MinIO's API to come up, then creates the avatars
-  # bucket if it doesn't already exist (--ignore-existing is idempotent,
-  # same convention as kafka-init's --if-not-exists below). mc is MinIO's
-  # own client and the image that ships it and nothing else, mirroring
-  # kafka-init's shape exactly.
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      - minio
-    entrypoint: ["/bin/sh", "-c"]
-    environment:
-      MINIO_ROOT_USER: neobank
-      MINIO_ROOT_PASSWORD: neobank_dev_password
-    command:
-      - |
-        until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; do sleep 2; done
-        mc mb --ignore-existing local/avatars
+      - minio_bitnami_data:/bitnami/minio/data
+    # Ready only once the server that will keep running is up, which is
+    # after the image has created the default bucket.
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
 
   # Distributed tracing backend. all-in-one bundles the collector, the
   # storage and the UI in one container with an in-memory store — which
@@ -552,4 +550,4 @@ volumes:
   pg_node3_data:
   etcd_data:
   kafka_data:
-  minio_data:
+  minio_bitnami_data:

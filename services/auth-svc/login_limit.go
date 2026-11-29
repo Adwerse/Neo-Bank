@@ -37,6 +37,8 @@ type loginLimiter struct {
 	maxPerEmail int64
 	maxPerIP    int64
 	window      time.Duration
+	// trustedProxyHops is TRUSTED_PROXY_HOPS; see clientIP.
+	trustedProxyHops int
 }
 
 // blocked reports whether either counter is at its limit, and for how long
@@ -88,17 +90,41 @@ func (l loginLimiter) reset(ctx context.Context, email string) error {
 	return l.rdb.Del(ctx, loginFailEmailKeyPrefix+email).Err()
 }
 
-// clientIP returns the address the gateway saw the request come from.
-// httputil.ReverseProxy appends that address as the LAST X-Forwarded-For
-// entry; anything before it was supplied by the client and cannot be
-// trusted. This is only sound because auth-svc has no published port —
-// every request arrives through the gateway (see docker-compose.yml).
-func clientIP(r *http.Request) string {
-	if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
-		parts := strings.Split(strings.Join(values, ","), ",")
-		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
-			return ip
+// clientIP returns the address of the client that started the request.
+//
+// Every proxy in front of auth-svc appends the address it received the
+// request from to X-Forwarded-For, so the trustworthy entries are the ones
+// at the right-hand end; anything to their left was supplied by the client
+// and can be forged. The gateway's reverse proxy always appends the last
+// entry. trustedHops is how many trusted proxies sit in front of the
+// gateway, each having appended one more entry:
+//
+//   - 0 under docker compose: the gateway's own client is the client
+//     (the Vite dev proxy adds no X-Forwarded-For).
+//   - 2 on OpenShift: the router appends the browser's address, then the
+//     web app's nginx appends the router's, then the gateway appends
+//     nginx's. Taking the last entry there would put every user behind
+//     nginx's one pod IP, turning the per-IP limit into a global switch
+//     anyone could flip with 50 bad passwords.
+//
+// With fewer entries than expected it falls back to the leftmost one rather
+// than guessing. This is only sound because auth-svc has no published port
+// and is reachable only through the gateway.
+func clientIP(r *http.Request, trustedHops int) string {
+	var parts []string
+	for _, value := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(value, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				parts = append(parts, part)
+			}
 		}
+	}
+	if len(parts) > 0 {
+		i := len(parts) - 1 - trustedHops
+		if i < 0 {
+			i = 0
+		}
+		return parts[i]
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

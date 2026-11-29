@@ -1,0 +1,153 @@
+# Docker-strategy builds from a binary (uploaded) source. The archive deploy.sh
+# uploads is rooted at the repository root, which is the build context every
+# Go Dockerfile expects (they COPY proto/, pkg/ and their own directory); the
+# frontend builds from its own directory.
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: gateway
+spec:
+  runPolicy: Serial
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: gateway/Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: gateway:latest
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: auth-svc
+spec:
+  runPolicy: Serial
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: services/auth-svc/Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: auth-svc:latest
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: accounts-svc
+spec:
+  runPolicy: Serial
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: services/accounts-svc/Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: accounts-svc:latest
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: ledger-svc
+spec:
+  runPolicy: Serial
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: services/ledger-svc/Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: ledger-svc:latest
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: transfers-svc
+spec:
+  runPolicy: Serial
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: services/transfers-svc/Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: transfers-svc:latest
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: fraud-svc
+spec:
+  runPolicy: Serial
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: services/fraud-svc/Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: fraud-svc:latest
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: notifications-svc
+spec:
+  runPolicy: Serial
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: services/notifications-svc/Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: notifications-svc:latest
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: frontend
+spec:
+  runPolicy: Serial
+  source:
+    type: Binary
+    binary: {}
+    contextDir: frontend
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+      # Defaults only; deploy.sh passes the real values with --build-arg.
+      buildArgs:
+        - name: VITE_AVATAR_ORIGIN
+          value: https://neobank-minio.apps-crc.testing
+  output:
+    to:
+      kind: ImageStreamTag
+      name: frontend:latest

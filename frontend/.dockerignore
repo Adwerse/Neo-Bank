@@ -1,0 +1,7 @@
+node_modules
+dist
+# Local secrets and keys must never be baked into an image; build values
+# come in as --build-arg instead (see Dockerfile).
+.env
+.env.*
+!.env.example

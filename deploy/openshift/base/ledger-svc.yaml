@@ -1,0 +1,92 @@
+# The double-entry ledger. gRPC only; probed through the standard gRPC
+# health service, which pkg/svcauth deliberately leaves open.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger-svc
+  labels:
+    app.kubernetes.io/name: ledger-svc
+    app.kubernetes.io/component: backend
+spec:
+  selector:
+    app.kubernetes.io/name: ledger-svc
+  ports:
+    - name: grpc
+      port: 8083
+      targetPort: grpc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-svc
+  labels:
+    app.kubernetes.io/name: ledger-svc
+    app.kubernetes.io/component: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ledger-svc
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ledger-svc
+        app.kubernetes.io/component: backend
+      annotations:
+        # Resolve "ledger-svc:latest" through the ledger-svc ImageStream
+        # (build/imagestreams.yaml) to the image the last build produced.
+        alpha.image.policy.openshift.io/resolve-names: "*"
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ledger-svc
+          image: ledger-svc:latest
+          ports:
+            - name: grpc
+              containerPort: 8083
+          envFrom:
+            - configMapRef:
+                name: neobank-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: "postgres://neobank:$(POSTGRES_PASSWORD)@postgres:5432/neobank?sslmode=disable"
+            - name: INTERNAL_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: INTERNAL_SERVICE_TOKEN
+          # Startup waits out migrations and a database that is still
+          # coming up; only then do readiness and liveness take over.
+          startupProbe:
+            grpc:
+              port: 8083
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            grpc:
+              port: 8083
+            periodSeconds: 10
+          livenessProbe:
+            grpc:
+              port: 8083
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

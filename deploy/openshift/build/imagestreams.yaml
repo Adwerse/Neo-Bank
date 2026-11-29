@@ -1,0 +1,68 @@
+# One ImageStream per built image. lookupPolicy.local lets Deployments in
+# this namespace reference an image as plain "gateway:latest"; OpenShift
+# resolves it to the current digest in the internal registry when a pod
+# is created, so the Deployment spec never changes between builds.
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: gateway
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: auth-svc
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: accounts-svc
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: ledger-svc
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: transfers-svc
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: fraud-svc
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: notifications-svc
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: frontend
+spec:
+  lookupPolicy:
+    local: true

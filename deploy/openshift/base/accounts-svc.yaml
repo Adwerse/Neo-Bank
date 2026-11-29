@@ -1,0 +1,137 @@
+# Account records and IBANs. HTTP for GET /me (via the gateway) and the
+# token-gated ops routes, gRPC for transfers-svc.
+apiVersion: v1
+kind: Service
+metadata:
+  name: accounts-svc
+  labels:
+    app.kubernetes.io/name: accounts-svc
+    app.kubernetes.io/component: backend
+spec:
+  selector:
+    app.kubernetes.io/name: accounts-svc
+  ports:
+    - name: http
+      port: 8082
+      targetPort: http
+    - name: grpc
+      port: 9082
+      targetPort: grpc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: accounts-svc
+  labels:
+    app.kubernetes.io/name: accounts-svc
+    app.kubernetes.io/component: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: accounts-svc
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: accounts-svc
+        app.kubernetes.io/component: backend
+      annotations:
+        # Resolve "accounts-svc:latest" through the accounts-svc ImageStream
+        # (build/imagestreams.yaml) to the image the last build produced.
+        alpha.image.policy.openshift.io/resolve-names: "*"
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Wait until the kafka-topics Job (kafka.yaml) has created every topic
+        # this service consumes. A kafka-go consumer that joins its group
+        # before its topic exists is assigned no partitions and never
+        # rebalances on its own, so it would silently consume nothing until
+        # restarted. --describe never creates a topic, so topics only ever
+        # come from the Job, with the right retention policy.
+        - name: wait-for-topics
+          image: docker.io/bitnamilegacy/kafka:3.7.1
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              for topic in user.events; do
+                until kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic "$topic" >/dev/null 2>&1; do
+                  echo "waiting for Kafka topic $topic"
+                  sleep 3
+                done
+              done
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xms64m -Xmx128m"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: accounts-svc
+          image: accounts-svc:latest
+          ports:
+            - name: http
+              containerPort: 8082
+            - name: grpc
+              containerPort: 9082
+          envFrom:
+            - configMapRef:
+                name: neobank-config
+          env:
+            - name: GRPC_PORT
+              value: "9082"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: "postgres://neobank:$(POSTGRES_PASSWORD)@postgres:5432/neobank?sslmode=disable"
+            - name: INTERNAL_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: INTERNAL_SERVICE_TOKEN
+            - name: JWT_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: neobank-secrets
+                  key: JWT_PUBLIC_KEY
+          # Startup waits out migrations and a database that is still
+          # coming up; only then do readiness and liveness take over.
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
